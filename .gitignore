@@ -1,0 +1,11 @@
+node_modules/
+build/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+src/server/data/*.enc.json
+src/server/data/.mysql_key
+persistent-uploads/
+

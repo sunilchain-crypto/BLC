@@ -1,0 +1,436 @@
+{
+  "categories": [
+    {
+      "id": "men",
+      "name": "Men",
+      "slug": "men",
+      "description": "Timeless masculine leathercraft engineered for longevity and patina.",
+      "productTypes": [
+        "Leather Belts",
+        "Wallets"
+      ],
+      "seo": {
+        "ogTitle": "Men's Heritage Leather Belts & Wallets — Bharatvarsh",
+        "ogDescription": "Explore full-grain vegetable-tanned men's bridle belts and saddle-stitched bifold wallets handcrafted at Bharatvarsh Leathercrafts LLP.",
+        "keywords": "men leather belts, full-grain bifold wallets, vegetable-tanned harness leather, Bharatvarsh Leathercrafts"
+      }
+    },
+    {
+      "id": "women",
+      "name": "Women",
+      "slug": "women",
+      "description": "Hand-stitched sculptural silhouettes, fine full-grain leather, and solid brass accents.",
+      "productTypes": [
+        "Belts",
+        "Wallets",
+        "Purses"
+      ],
+      "seo": {
+        "ogTitle": "Women's Handcrafted Leather Purses & Wallets — Bharatvarsh",
+        "ogDescription": "Discover sculptural women's leather flap purses, zip-around continental wallets, and brass-buckled cinch belts built for lasting patina.",
+        "keywords": "women leather purses, continental leather wallets, waist belts, handcrafted full-grain handbags, Bharatvarsh"
+      }
+    },
+    {
+      "id": "travell",
+      "name": "Travell",
+      "slug": "travell",
+      "description": "Rugged yet refined transit companions designed for transatlantic journeys and everyday commutes.",
+      "productTypes": [
+        "Backpacks",
+        "Briefcases"
+      ],
+      "seo": {
+        "ogTitle": "Heirloom Leather Travel Backpacks & Briefcases — Bharatvarsh",
+        "ogDescription": "Shop wax-tempered leather rucksacks and triple-gusset diplomat briefcases with 16-inch laptop armor for discerning travelers.",
+        "keywords": "leather travel backpacks, diplomat leather briefcases, executive transit folios, Bharatvarsh Leathercrafts"
+      }
+    }
+  ],
+  "products": [
+    {
+      "id": "prod-m-belt-01",
+      "category": "men",
+      "productType": "Leather Belts",
+      "name": "The Rajputana Bridle Belt",
+      "sku": "BVL-MEN-BLT-01",
+      "price": 4200,
+      "currency": "INR",
+      "description": "Cut from 4mm thick full-grain vegetable-tanned harness leather from Kanpur tanneries, finished with hand-burnished edges and a sand-cast solid antique brass roller buckle. Built to mold to your waistline and develop a rich amber patina over decades.",
+      "features": [
+        "Full-grain harness leather 10-12 oz weight",
+        "Hand-stitched English bridle loop",
+        "Hand-burnished with natural beeswax and gum tragacanth",
+        "Solid brass teardrop buckle hardware with 2-year warranty"
+      ],
+      "images": [
+        "/assets/images/product_men_belt_wallet_1794461808951.jpg",
+        "/assets/images/hero_leathercraft_workshop_1794461808596.jpg"
+      ],
+      "hsnCode": "4203",
+      "solutionEngine": "EVERYDAY_CARRY",
+      "inStock": true,
+      "allowCustomization": true,
+      "allowBioCactus": true,
+      "careKitIncluded": true,
+      "seo": {
+        "ogTitle": "The Rajputana Bridle Belt — Full-Grain Brass Buckle",
+        "ogDescription": "Hand-burnished 4mm Kanpur harness leather belt with sand-cast solid antique brass buckle and custom monogram debossing.",
+        "keywords": "Rajputana bridle belt, men leather belt India, solid brass buckle belt, vegetable-tanned harness belt"
+      },
+      "colorVariants": [
+        {
+          "id": "var-m-blt-cog",
+          "variantSku": "BVL-MEN-BLT-01-COG",
+          "colorName": "Cognac Tan",
+          "colorHex": "#8B4513",
+          "imageUrl": "/assets/images/product_men_belt_wallet_1794461808951.jpg",
+          "images": [
+            "/assets/images/product_men_belt_wallet_1794461808951.jpg"
+          ],
+          "puneStock": 11,
+          "mumbaiStock": 28,
+          "isDefault": true
+        },
+        {
+          "id": "var-m-blt-obs",
+          "variantSku": "BVL-MEN-BLT-01-OBS",
+          "colorName": "Espresso Obsidian",
+          "colorHex": "#2A1F18",
+          "imageUrl": "/assets/images/hero_leathercraft_workshop_1794461808596.jpg",
+          "images": [
+            "/assets/images/hero_leathercraft_workshop_1794461808596.jpg"
+          ],
+          "puneStock": 10,
+          "mumbaiStock": 20
+        }
+      ],
+      "image": "/assets/images/product_men_belt_wallet_1794461808951.jpg"
+    },
+    {
+      "id": "prod-m-wal-01",
+      "category": "men",
+      "productType": "Wallets",
+      "name": "The Bifold Heirloom Folio",
+      "sku": "BVL-MEN-WAL-01",
+      "price": 3800,
+      "currency": "INR",
+      "description": "A classic 6-card bifold crafted from saddle-stitched Tuscan vegetable-tanned steer hide. Features dual hidden slip pockets, full-length billfold lined with raw sueded pigskin, and reinforced corner bevels.",
+      "features": [
+        "6 precision card slots with hand-cut thumb tapers",
+        "Two interior receipt pockets and currency compartment",
+        "Bonded nylon saddle stitching for fray-proof seams",
+        "Complimentary hot-stamping personalization in 24k gold foil"
+      ],
+      "images": [
+        "/assets/images/product_men_belt_wallet_1794461808951.jpg",
+        "/assets/images/custom_debossing_monogram_1794461810572.jpg"
+      ],
+      "hsnCode": "4202",
+      "solutionEngine": "EVERYDAY_CARRY",
+      "inStock": true,
+      "allowCustomization": true,
+      "allowBioCactus": true,
+      "careKitIncluded": true,
+      "seo": {
+        "ogTitle": "The Bifold Heirloom Folio — Personalized Leather Wallet",
+        "ogDescription": "Saddle-stitched 6-card vegetable-tanned steerhide bifold wallet with complimentary 24k gold foil or blind monogram debossing.",
+        "keywords": "bifold leather wallet, personalized monogram wallet, saddle-stitched steerhide wallet, Bharatvarsh wallet"
+      },
+      "colorVariants": [
+        {
+          "id": "var-m-wal-chs",
+          "variantSku": "BVL-MEN-WAL-01-CHS",
+          "colorName": "Chestnut Brown",
+          "colorHex": "#7A3B1E",
+          "imageUrl": "/assets/images/product_men_belt_wallet_1794461808951.jpg",
+          "images": [
+            "/assets/images/product_men_belt_wallet_1794461808951.jpg"
+          ],
+          "puneStock": 20,
+          "mumbaiStock": 40,
+          "isDefault": true
+        },
+        {
+          "id": "var-m-wal-blk",
+          "variantSku": "BVL-MEN-WAL-01-BLK",
+          "colorName": "Midnight Black",
+          "colorHex": "#1C1A18",
+          "imageUrl": "/assets/images/custom_debossing_monogram_1794461810572.jpg",
+          "images": [
+            "/assets/images/custom_debossing_monogram_1794461810572.jpg"
+          ],
+          "puneStock": 12,
+          "mumbaiStock": 25
+        }
+      ],
+      "image": "/assets/images/product_men_belt_wallet_1794461808951.jpg"
+    },
+    {
+      "id": "prod-w-purse-01",
+      "category": "women",
+      "productType": "Purses",
+      "name": "The Meera Structured Flap Purse",
+      "sku": "BVL-WOM-PRS-01",
+      "price": 14500,
+      "currency": "INR",
+      "description": "Architectural elegance meets traditional leathercraft. The Meera purse features a sculptured front flap, custom brass lock mechanism, and an interior divider with an invisible magnetic closure. Carried by the rolled leather top handle or detachable shoulder sling.",
+      "features": [
+        "Saddle cognac pull-up full-grain leather with soft sheen",
+        "Micro-suede lining with zippered divider compartment",
+        "Protective brass base feet to elevate leather off surfaces",
+        "Includes organic balm conditioning care kit"
+      ],
+      "images": [
+        "/assets/images/product_women_purse_bag_1794461810441.jpg",
+        "/assets/images/hero_leathercraft_workshop_1794461808596.jpg"
+      ],
+      "hsnCode": "4202",
+      "solutionEngine": "LIFETIME_HEIRLOOM_CARE",
+      "inStock": true,
+      "allowCustomization": true,
+      "allowBioCactus": true,
+      "careKitIncluded": true,
+      "seo": {
+        "ogTitle": "The Meera Structured Flap Purse — Full-Grain Handbag",
+        "ogDescription": "Architectural saddle-cognac leather flap purse with custom solid brass lock, detachable sling, and complimentary care balm kit.",
+        "keywords": "Meera flap purse, structured women leather handbag, cognac full-grain purse, luxury Indian leather bag"
+      },
+      "colorVariants": [
+        {
+          "id": "var-w-prs-cog",
+          "variantSku": "BVL-WOM-PRS-01-COG",
+          "colorName": "Saddle Cognac",
+          "colorHex": "#9A4D23",
+          "imageUrl": "/assets/images/product_women_purse_bag_1794461810441.jpg",
+          "images": [
+            "/assets/images/product_women_purse_bag_1794461810441.jpg"
+          ],
+          "puneStock": 5,
+          "mumbaiStock": 9,
+          "isDefault": true
+        },
+        {
+          "id": "var-w-prs-oxb",
+          "variantSku": "BVL-WOM-PRS-01-OXB",
+          "colorName": "Deep Oxblood",
+          "colorHex": "#5E1D21",
+          "imageUrl": "/assets/images/hero_leathercraft_workshop_1794461808596.jpg",
+          "images": [
+            "/assets/images/hero_leathercraft_workshop_1794461808596.jpg"
+          ],
+          "puneStock": 3,
+          "mumbaiStock": 5
+        }
+      ],
+      "image": "/assets/images/product_women_purse_bag_1794461810441.jpg"
+    },
+    {
+      "id": "prod-w-wal-01",
+      "category": "women",
+      "productType": "Wallets",
+      "name": "The Devika Zip-Around Continental",
+      "sku": "BVL-WOM-WAL-01",
+      "price": 6200,
+      "currency": "INR",
+      "description": "Generously proportioned continental wallet fitted with an ultra-smooth Swiss RiRi brass zipper. Hosts 12 card slots, two accordion bill compartments, and a zippered coin pocket.",
+      "features": [
+        "12 card slots with RFID blocking shield layer",
+        "RiRi solid brass teeth with hand-stitched leather pull tab",
+        "Calfskin interior lining",
+        "Custom gold or blind deboss personalization available"
+      ],
+      "images": [
+        "/assets/images/product_women_purse_bag_1794461810441.jpg",
+        "/assets/images/custom_debossing_monogram_1794461810572.jpg"
+      ],
+      "hsnCode": "4202",
+      "solutionEngine": "EVERYDAY_CARRY",
+      "inStock": true,
+      "allowCustomization": true,
+      "allowBioCactus": true,
+      "careKitIncluded": true,
+      "seo": {
+        "ogTitle": "The Devika Zip-Around Continental Leather Wallet",
+        "ogDescription": "12-card RFID-shielded leather continental wallet crafted with Swiss RiRi solid brass zipper and personalized hot-stamp monogramming.",
+        "keywords": "Devika continental wallet, women zip-around leather wallet, RFID leather clutch wallet, Swiss RiRi brass zipper"
+      },
+      "colorVariants": [
+        {
+          "id": "var-w-wal-ter",
+          "variantSku": "BVL-WOM-WAL-01-TER",
+          "colorName": "Terracotta Amber",
+          "colorHex": "#A6522B",
+          "imageUrl": "/assets/images/product_women_purse_bag_1794461810441.jpg",
+          "images": [
+            "/assets/images/product_women_purse_bag_1794461810441.jpg"
+          ],
+          "puneStock": 8,
+          "mumbaiStock": 10,
+          "isDefault": true
+        },
+        {
+          "id": "var-w-wal-esp",
+          "variantSku": "BVL-WOM-WAL-01-ESP",
+          "colorName": "Espresso Bark",
+          "colorHex": "#3B281E",
+          "imageUrl": "/assets/images/custom_debossing_monogram_1794461810572.jpg",
+          "images": [
+            "/assets/images/custom_debossing_monogram_1794461810572.jpg"
+          ],
+          "puneStock": 6,
+          "mumbaiStock": 8
+        }
+      ],
+      "image": "/assets/images/product_women_purse_bag_1794461810441.jpg"
+    },
+    {
+      "id": "prod-w-blt-01",
+      "category": "women",
+      "productType": "Belts",
+      "name": "The Padmavati Cinch Belt",
+      "sku": "BVL-WOM-BLT-01",
+      "price": 3600,
+      "currency": "INR",
+      "description": "A graceful 30mm waist belt designed to pair with tailored blazers and flowy linens. Hand-creased feathered edges with a rounded sculptural brass buckle.",
+      "features": [
+        "Curved silhouette designed for high-waisted wear",
+        "Solid brass round buckle in satin gold finish",
+        "Vegetable-tanned calfskin with supple temper"
+      ],
+      "images": [
+        "/assets/images/product_men_belt_wallet_1794461808951.jpg"
+      ],
+      "hsnCode": "4203",
+      "solutionEngine": "EVERYDAY_CARRY",
+      "inStock": true,
+      "allowCustomization": true,
+      "allowBioCactus": true,
+      "careKitIncluded": false,
+      "seo": {
+        "ogTitle": "The Padmavati Cinch Belt — Sculpted Brass Waist Belt",
+        "ogDescription": "30mm curved vegetable-tanned leather waist belt with satin-gold sculptural brass buckle and hand-creased feathered edges.",
+        "keywords": "Padmavati cinch belt, women leather waist belt, brass buckle leather belt, vegetable-tanned calfskin belt"
+      },
+      "image": "/assets/images/product_men_belt_wallet_1794461808951.jpg"
+    },
+    {
+      "id": "prod-t-bpk-01",
+      "category": "travell",
+      "productType": "Backpacks",
+      "name": "The Himalayan Transit Rucksack",
+      "sku": "BVL-TRV-BPK-01",
+      "price": 24800,
+      "currency": "INR",
+      "description": "Engineered for intrepid modern explorers. Constructed from water-resistant wax-tempered heavy buffalo leather with padded ergonomic shoulder straps, a dedicated 16-inch padded laptop sleeve, and dual brass buckle quick-release storm flaps.",
+      "features": [
+        "Padded 16-inch laptop compartment with waterproof YKK zip",
+        "Luggage trolley pass-through strap for seamless transit",
+        "Solid brass rivet reinforcement at all stress points",
+        "Complimentary 2-year hardware warranty registration included"
+      ],
+      "images": [
+        "/assets/images/product_travel_backpack_folio_1794461810700.jpg",
+        "/assets/images/hero_leathercraft_workshop_1794461808596.jpg"
+      ],
+      "hsnCode": "4202",
+      "solutionEngine": "TRANSIT_FOLIOS",
+      "inStock": true,
+      "allowCustomization": true,
+      "allowBioCactus": true,
+      "careKitIncluded": true,
+      "seo": {
+        "ogTitle": "The Himalayan Transit Rucksack — Waxed Leather Pack",
+        "ogDescription": "Water-resistant wax-tempered leather travel rucksack with 16-inch laptop armor, brass storm flaps, and luggage trolley sleeve.",
+        "keywords": "Himalayan transit rucksack, leather laptop backpack, travel leather rucksack India, Bharatvarsh travel bag"
+      },
+      "colorVariants": [
+        {
+          "id": "var-t-bpk-sad",
+          "variantSku": "BVL-TRV-BPK-01-SAD",
+          "colorName": "Weathered Saddle",
+          "colorHex": "#854822",
+          "imageUrl": "/assets/images/product_travel_backpack_folio_1794461810700.jpg",
+          "images": [
+            "/assets/images/product_travel_backpack_folio_1794461810700.jpg"
+          ],
+          "puneStock": 3,
+          "mumbaiStock": 6,
+          "isDefault": true
+        },
+        {
+          "id": "var-t-bpk-olv",
+          "variantSku": "BVL-TRV-BPK-01-OLV",
+          "colorName": "Forest Olive",
+          "colorHex": "#384532",
+          "imageUrl": "/assets/images/hero_leathercraft_workshop_1794461808596.jpg",
+          "images": [
+            "/assets/images/hero_leathercraft_workshop_1794461808596.jpg"
+          ],
+          "puneStock": 2,
+          "mumbaiStock": 3
+        }
+      ],
+      "image": "/assets/images/product_travel_backpack_folio_1794461810700.jpg"
+    },
+    {
+      "id": "prod-t-brf-01",
+      "category": "travell",
+      "productType": "Briefcases",
+      "name": "The Viceroy Diplomat Briefcase",
+      "sku": "BVL-TRV-BRF-01",
+      "price": 28900,
+      "currency": "INR",
+      "description": "An imposing heritage briefcase inspired by colonial era state archives. Triple gusset structure with dual combination brass push locks, reinforced leather carry handle, and organized interior sleeves for contracts and digital tablets.",
+      "features": [
+        "Triple bellows expanding interior with suede divider",
+        "Dual German precision key-locking push latches",
+        "Detachable full-leather shoulder strap with ergonomic pad",
+        "Eligible for lifetime complimentary leather reconditioning"
+      ],
+      "images": [
+        "/assets/images/product_travel_backpack_folio_1794461810700.jpg",
+        "/assets/images/custom_debossing_monogram_1794461810572.jpg"
+      ],
+      "hsnCode": "4202",
+      "solutionEngine": "TRANSIT_FOLIOS",
+      "inStock": true,
+      "allowCustomization": true,
+      "allowBioCactus": true,
+      "careKitIncluded": true,
+      "seo": {
+        "ogTitle": "The Viceroy Diplomat Briefcase — Triple-Gusset Leather",
+        "ogDescription": "Triple-bellows heritage leather diplomat briefcase with German brass push-locks, tablet sleeves, and lifetime reconditioning.",
+        "keywords": "Viceroy diplomat briefcase, triple gusset leather briefcase, executive leather folio, bespoke briefcase India"
+      },
+      "colorVariants": [
+        {
+          "id": "var-t-brf-cog",
+          "variantSku": "BVL-TRV-BRF-01-COG",
+          "colorName": "Cognac Tan",
+          "colorHex": "#8B4513",
+          "imageUrl": "/assets/images/product_travel_backpack_folio_1794461810700.jpg",
+          "images": [
+            "/assets/images/product_travel_backpack_folio_1794461810700.jpg"
+          ],
+          "puneStock": 3,
+          "mumbaiStock": 4,
+          "isDefault": true
+        },
+        {
+          "id": "var-t-brf-obs",
+          "variantSku": "BVL-TRV-BRF-01-OBS",
+          "colorName": "Obsidian Black",
+          "colorHex": "#1F1B18",
+          "imageUrl": "/assets/images/custom_debossing_monogram_1794461810572.jpg",
+          "images": [
+            "/assets/images/custom_debossing_monogram_1794461810572.jpg"
+          ],
+          "puneStock": 1,
+          "mumbaiStock": 2
+        }
+      ],
+      "image": "/assets/images/product_travel_backpack_folio_1794461810700.jpg"
+    }
+  ]
+}
