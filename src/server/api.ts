@@ -55,8 +55,21 @@ import {
   allocateCourierAwb,
   dispatchOrderConfirmationAndCareGuide,
   dispatchCartRecoveryNotice,
-  dispatchInboxAgentReply
+  dispatchInboxAgentReply,
+  dispatchLowStockReorderAlertEmail,
+  dispatchBackInStockNotifications
 } from './integrations.ts';
+import {
+  exportCatalogueFile,
+  importCatalogueSpreadsheet
+} from './catalogBulkSync.ts';
+import {
+  getMonogramProductionJobs,
+  renderMonogramProductionSheetHtml,
+  renderMonogramProductionSheetPdf
+} from './monogramSheetPdf.ts';
+import { generateDatabaseBackupExport, BackupFormat } from './backupExporter.ts';
+import { buildSitemapXml, resolveSafePublicOrigin } from './seoDiscovery.ts';
 import {
   renderTaxInvoicePdf,
   renderTaxInvoiceHtml,
@@ -69,6 +82,11 @@ import {
   generateConsolidatedOrderWorkbook,
   getDailyReportSchedulerStatus
 } from './dailyOrderReport.ts';
+import {
+  getGstr1PeriodSummary,
+  generateGstr1ExcelWorkbook,
+  generateGstr1CsvExport
+} from './gstr1Export.ts';
 import type { ConsolidatedReportPeriod, MarketingSpendChannel } from '../types/index.ts';
 import {
   validateIndianCheckoutFields,
@@ -413,17 +431,73 @@ function sortCategoriesWithPriority<T extends { id?: string; name?: string; slug
   });
 }
 
-// Catalog: Categories & Products enriched with live inventory availability
-apiRouter.get('/catalog', (req: Request, res: Response) => {
-  const rawCatalog = db.getCatalog();
-  const catalog = {
+function stripStockCountsForPublicCatalog(rawCatalog: any) {
+  const products = Array.isArray(rawCatalog?.products)
+    ? rawCatalog.products.map((prod: any) => {
+        const {
+          stockCount: _sc,
+          puneStock: _ps,
+          mumbaiStock: _ms,
+          colorVariants,
+          ...publicProduct
+        } = prod;
+        const publicVariants = Array.isArray(colorVariants)
+          ? colorVariants.map((variant: any) => {
+              const {
+                stockCount: _vsc,
+                puneStock: _vps,
+                mumbaiStock: _vms,
+                ...publicVariant
+              } = variant;
+              return publicVariant;
+            })
+          : undefined;
+        return {
+          ...publicProduct,
+          ...(publicVariants ? { colorVariants: publicVariants } : {})
+        };
+      })
+    : [];
+
+  return {
     ...rawCatalog,
-    categories: sortCategoriesWithPriority(rawCatalog?.categories || [])
+    categories: sortCategoriesWithPriority(rawCatalog?.categories || []),
+    products
   };
+}
+
+// Catalog: Categories & Products enriched with live availability.
+// Strips numeric stock counts (stockCount, puneStock, mumbaiStock) for guests & patrons;
+// returns full warehouse counts only for authenticated staff users.
+apiRouter.get('/catalog', async (req: Request, res: Response) => {
+  const rawCatalog = db.getCatalog();
+  const authHeader = req.headers.authorization;
+  let isStaffCaller = false;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const authResult = await resolveAuthTokenDetailedAsync(authHeader);
+    if (
+      authResult.user &&
+      db.isStoreManagementAuthorized(authResult.user.email) &&
+      db.getStaffRole(authResult.user.email) !== 'PATRON'
+    ) {
+      isStaffCaller = true;
+    }
+  }
+
+  if (isStaffCaller) {
+    const staffCatalog = {
+      ...rawCatalog,
+      categories: sortCategoriesWithPriority(rawCatalog?.categories || [])
+    };
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ success: true, catalog: staffCatalog });
+  }
+
+  const publicCatalog = stripStockCountsForPublicCatalog(rawCatalog);
   return sendPublicJsonWithEtag(
     req,
     res,
-    { success: true, catalog },
+    { success: true, catalog: publicCatalog },
     'public, max-age=30, stale-while-revalidate=120'
   );
 });
@@ -764,7 +838,9 @@ apiRouter.post('/checkout/place-order', async (req: Request, res: Response) => {
       paymentGateway,
       recaptchaToken,
       useLoyaltyPoints,
-      loyaltyPointsToRedeem
+      loyaltyPointsToRedeem,
+      buyerCompanyName,
+      buyerGstin
     } = req.body;
 
     const recaptchaCheck = await verifyRecaptchaEnterpriseToken({
@@ -793,7 +869,9 @@ apiRouter.post('/checkout/place-order', async (req: Request, res: Response) => {
       city: shippingAddress?.city,
       state: shippingAddress?.state,
       pincode: shippingAddress?.pincode,
-      country: shippingAddress?.country || 'India'
+      country: shippingAddress?.country || 'India',
+      buyerCompanyName,
+      buyerGstin
     });
 
     if (!validation.valid) {
@@ -905,44 +983,7 @@ apiRouter.post('/checkout/place-order', async (req: Request, res: Response) => {
     }
 
     const authoritativeDiscountAmount = promoEval ? promoEval.discountAmount : 0;
-    const taxableValue = Math.max(0, authoritativeSubtotal - authoritativeDiscountAmount);
-
-    const authoritativeItems = preparedLines.map((line: any) => {
-      const lineDiscount = promoEval ? promoEval.lineDiscounts[line.idx] || 0 : 0;
-      const lineTaxable = Math.max(0, line.lineSubtotal - lineDiscount);
-      const lineTaxAmount = Math.round(lineTaxable * line.gstRate);
-
-      return {
-        id: `item_${Date.now()}_${line.idx}`,
-        orderId: '',
-        productId: line.product.id,
-        productName: line.product.name,
-        sku: line.product.sku,
-        category: line.product.category,
-        quantity: line.qty,
-        unitPrice: line.unitPrice,
-        leatherType: line.leatherType,
-        ...(line.variant
-          ? {
-              variantId: line.variant.id,
-              variantSku: line.variant.variantSku,
-              colorName: line.variant.colorName,
-              colorHex: line.variant.colorHex
-            }
-          : {}),
-        ...(line.customization ? { customization: line.customization } : {}),
-        hsnCode: line.hsnCode,
-        gstRate: line.gstRate,
-        taxAmount: lineTaxAmount,
-        lineTotal: Math.round(lineTaxable) + lineTaxAmount
-      };
-    });
-
-    const authoritativeTaxAmount = authoritativeItems.reduce(
-      (sum: number, it: any) => sum + it.taxAmount,
-      0
-    );
-    const totalBeforeLoyalty = taxableValue + authoritativeTaxAmount;
+    const taxableBeforeLoyalty = Math.max(0, authoritativeSubtotal - authoritativeDiscountAmount);
 
     const wantsLoyaltyRedemption =
       useLoyaltyPoints === true ||
@@ -985,7 +1026,12 @@ apiRouter.post('/checkout/place-order', async (req: Request, res: Response) => {
     let loyaltyDiscountAmount = 0;
     if (wantsLoyaltyRedemption) {
       const loyaltySummaryBefore = db.getPatronLoyaltySummary(customer.id);
-      const maxRedeemable = Math.min(loyaltySummaryBefore.availablePoints, Math.floor(totalBeforeLoyalty));
+      // GST-compliant valuation: Loyalty credit (1 pt = ₹1) reduces taxable value pre-GST,
+      // so redeemable points are capped at the pre-GST taxable amount after promo discounts.
+      const maxRedeemable = Math.min(
+        loyaltySummaryBefore.availablePoints,
+        Math.floor(taxableBeforeLoyalty)
+      );
       if (
         loyaltyPointsToRedeem !== undefined &&
         loyaltyPointsToRedeem !== null &&
@@ -1004,10 +1050,83 @@ apiRouter.post('/checkout/place-order', async (req: Request, res: Response) => {
       } else {
         loyaltyPointsRedeemed = maxRedeemable;
       }
-      loyaltyDiscountAmount = loyaltyPointsRedeemed; // 1 Loyalty Point = ₹1 INR
+      loyaltyDiscountAmount = loyaltyPointsRedeemed; // 1 Loyalty Point = ₹1 INR pre-GST credit
     }
 
-    const authoritativeTotalAmount = Math.max(0, totalBeforeLoyalty - loyaltyDiscountAmount);
+    const lineAfterPromos = preparedLines.map((line: any) => {
+      const linePromoDiscount = promoEval ? promoEval.lineDiscounts[line.idx] || 0 : 0;
+      return Math.max(0, line.lineSubtotal - linePromoDiscount);
+    });
+    const totalAfterPromo = lineAfterPromos.reduce((sum: number, val: number) => sum + val, 0);
+
+    // Proportionally allocate loyalty credit across line items so multi-rate GST carts stay exact
+    const lineLoyaltyDiscounts: number[] = new Array(preparedLines.length).fill(0);
+    if (loyaltyDiscountAmount > 0 && totalAfterPromo > 0) {
+      let remainingLoyalty = loyaltyDiscountAmount;
+      let lastPositiveIdx = -1;
+      for (let i = 0; i < preparedLines.length; i++) {
+        if (lineAfterPromos[i] > 0) lastPositiveIdx = i;
+      }
+      for (let i = 0; i < preparedLines.length; i++) {
+        const base = lineAfterPromos[i];
+        if (base <= 0 || remainingLoyalty <= 0) continue;
+        if (i === lastPositiveIdx) {
+          lineLoyaltyDiscounts[i] = Math.min(base, remainingLoyalty);
+        } else {
+          const share = Math.min(base, Math.round((loyaltyDiscountAmount * base) / totalAfterPromo));
+          lineLoyaltyDiscounts[i] = Math.min(share, remainingLoyalty);
+        }
+        remainingLoyalty -= lineLoyaltyDiscounts[i];
+      }
+      if (remainingLoyalty > 0) {
+        for (let i = 0; i < preparedLines.length && remainingLoyalty > 0; i++) {
+          const headroom = lineAfterPromos[i] - lineLoyaltyDiscounts[i];
+          if (headroom > 0) {
+            const add = Math.min(headroom, remainingLoyalty);
+            lineLoyaltyDiscounts[i] += add;
+            remainingLoyalty -= add;
+          }
+        }
+      }
+    }
+
+    const authoritativeItems = preparedLines.map((line: any, i: number) => {
+      const lineNetTaxable = Math.max(0, lineAfterPromos[i] - lineLoyaltyDiscounts[i]);
+      const lineTaxAmount = Math.round(lineNetTaxable * line.gstRate);
+
+      return {
+        id: `item_${Date.now()}_${line.idx}`,
+        orderId: '',
+        productId: line.product.id,
+        productName: line.product.name,
+        sku: line.product.sku,
+        category: line.product.category,
+        quantity: line.qty,
+        unitPrice: line.unitPrice,
+        leatherType: line.leatherType,
+        ...(line.variant
+          ? {
+              variantId: line.variant.id,
+              variantSku: line.variant.variantSku,
+              colorName: line.variant.colorName,
+              colorHex: line.variant.colorHex
+            }
+          : {}),
+        ...(line.customization ? { customization: line.customization } : {}),
+        warrantyOption: db.normalizeWarrantyOption(line.product.warrantyOption),
+        hsnCode: line.hsnCode,
+        gstRate: line.gstRate,
+        taxAmount: lineTaxAmount,
+        lineTotal: Math.round(lineNetTaxable) + lineTaxAmount
+      };
+    });
+
+    const netTaxableValue = Math.max(0, taxableBeforeLoyalty - loyaltyDiscountAmount);
+    const authoritativeTaxAmount = authoritativeItems.reduce(
+      (sum: number, it: any) => sum + it.taxAmount,
+      0
+    );
+    const authoritativeTotalAmount = netTaxableValue + authoritativeTaxAmount;
 
     const normalizedShippingAddress = {
       id: shippingAddress?.id || `addr_${Date.now()}`,
@@ -1065,6 +1184,12 @@ apiRouter.post('/checkout/place-order', async (req: Request, res: Response) => {
       customerName: validation.normalized.fullName,
       customerEmail: customer.email,
       customerPhone: validation.normalized.phone,
+      ...(validation.normalized.buyerCompanyName
+        ? { buyerCompanyName: validation.normalized.buyerCompanyName }
+        : {}),
+      ...(validation.normalized.buyerGstin
+        ? { buyerGstin: validation.normalized.buyerGstin }
+        : {}),
       status: 'PROCESSING',
       currency: 'INR',
       subtotal: authoritativeSubtotal,
@@ -1102,6 +1227,12 @@ apiRouter.post('/checkout/place-order', async (req: Request, res: Response) => {
         );
       });
 
+    void dispatchLowStockReorderAlertEmail({
+      triggerSource: 'ORDER_CHECKOUT',
+      triggeredBy: `order:${order.orderNumber}`,
+      force: false
+    }).catch(() => {});
+
     const loyaltySummary = db.getPatronLoyaltySummary(customer.id);
 
     res.status(201).json({
@@ -1119,7 +1250,10 @@ apiRouter.post('/checkout/place-order', async (req: Request, res: Response) => {
     const isDbError = msg.toLowerCase().includes('mysql');
     const isStockError =
       msg.toLowerCase().includes('out of stock') || msg.toLowerCase().includes('insufficient stock');
-    res.status(isDbError ? 500 : isStockError ? 409 : 400).json({ error: msg });
+    const patronSafeMessage = isStockError
+      ? msg.replace(/\s*Only\s+\d+\s+unit\(s\)\s+available\.?/gi, ' Please adjust your quantity or contact our concierge.')
+      : msg;
+    res.status(isDbError ? 500 : isStockError ? 409 : 400).json({ error: patronSafeMessage });
   }
 });
 
@@ -1181,7 +1315,8 @@ apiRouter.get('/patron/overview', requireAuth, (req: AuthenticatedRequest, res: 
       loyaltyPoints: loyalty.availablePoints,
       storeCreditBalance: matchedCustomer?.storeCreditBalance ?? 0,
       totalOrders: orders.length,
-      lifetimeValue: orders.filter(o => o.paymentStatus === 'PAID').reduce((s, o) => s + o.totalAmount, 0)
+      lifetimeValue: orders.filter(o => o.paymentStatus === 'PAID').reduce((s, o) => s + o.totalAmount, 0),
+      wishlist
     },
     loyalty,
     addresses,
@@ -1222,13 +1357,16 @@ function enrichInvoicesWithOrderRefs(invoices: any[], orders: any[]) {
       ...(linked?.orderNumber ? { orderNumber: linked.orderNumber } : {}),
       ...(linked?.awbNumber ? { awbNumber: linked.awbNumber } : {}),
       ...(linked?.customerName ? { customerName: linked.customerName } : {}),
-      ...(linked?.customerEmail ? { customerEmail: linked.customerEmail } : {})
+      ...(linked?.customerEmail ? { customerEmail: linked.customerEmail } : {}),
+      ...(!inv.buyerCompanyName && linked?.buyerCompanyName ? { buyerCompanyName: linked.buyerCompanyName } : {}),
+      ...(!inv.customerGstin && linked?.buyerGstin ? { customerGstin: linked.buyerGstin } : {})
     };
   });
 }
 
 function sanitizePatronWishlist(items: any[] = []) {
-  return items.map(({ stockCount: _sc, puneStock: _ps, mumbaiStock: _ms, colorVariants, ...patronFields }) => ({
+  const safeItems = Array.isArray(items) ? items : [];
+  return safeItems.map(({ stockCount: _sc, puneStock: _ps, mumbaiStock: _ms, colorVariants, ...patronFields }) => ({
     ...patronFields,
     ...(Array.isArray(colorVariants)
       ? {
@@ -1285,6 +1423,46 @@ apiRouter.post('/patron/wishlist', requireAuth, async (req: AuthenticatedRequest
     });
   } catch (err: any) {
     const msg = typeof err?.message === 'string' ? err.message : 'Failed to save wishlist item';
+    if (msg.startsWith('PRODUCT_NOT_FOUND:')) {
+      return res.status(404).json({ error: msg.replace('PRODUCT_NOT_FOUND:', '').trim() });
+    }
+    res.status(500).json({ error: msg });
+  }
+});
+
+apiRouter.post('/patron/wishlist/toggle', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const rawProductId = req.body?.productId;
+    if (typeof rawProductId !== 'string') {
+      return res.status(400).json({ error: 'A valid productId string is required.' });
+    }
+    const cleanProductId = rawProductId.trim();
+    if (!cleanProductId || cleanProductId.length > 128) {
+      return res.status(400).json({ error: 'productId must be between 1 and 128 characters.' });
+    }
+
+    const result = await db.runAtomicMutation(() =>
+      db.toggleCustomerWishlist(
+        {
+          email: req.user!.email,
+          uid: req.user!.uid,
+          name: req.user!.name
+        },
+        cleanProductId
+      )
+    );
+
+    const wishlist = sanitizePatronWishlist(result.wishlist);
+    res.status(result.added ? 201 : 200).json({
+      success: true,
+      added: result.added,
+      removed: result.removed,
+      wishlisted: result.wishlisted,
+      wishlist,
+      productIds: wishlist.map(w => w.productId)
+    });
+  } catch (err: any) {
+    const msg = typeof err?.message === 'string' ? err.message : 'Failed to toggle wishlist item';
     if (msg.startsWith('PRODUCT_NOT_FOUND:')) {
       return res.status(404).json({ error: msg.replace('PRODUCT_NOT_FOUND:', '').trim() });
     }
@@ -2260,6 +2438,88 @@ apiRouter.get('/erp/inventory', requireErpAccess, (req: AuthenticatedRequest, re
   res.json({ success: true, inventory, billOfMaterials: bom, lowStockAlerts });
 });
 
+interface ZeroStockTarget {
+  key: string;
+  sku: string;
+  variantSku?: string;
+  productName: string;
+  colorName?: string;
+}
+
+function snapshotZeroStockTargets(): Map<string, ZeroStockTarget> {
+  const targets = new Map<string, ZeroStockTarget>();
+  const inventory = db.getInventory();
+  const catalogProducts = Array.isArray(db.getCatalog()?.products) ? db.getCatalog().products : [];
+
+  for (const item of inventory) {
+    const prod = catalogProducts.find((p: any) => p.sku === item.sku);
+    const productName = prod?.name || item.name || item.sku;
+    const baseTotal =
+      Math.max(0, Number(item.stockByLocation?.punePrimaryHub || 0)) +
+      Math.max(0, Number(item.stockByLocation?.mumbaiWarehouse || 0));
+    if (baseTotal <= 0) {
+      const key = `${String(item.sku).toUpperCase()}::`;
+      targets.set(key, { key, sku: item.sku, productName });
+    }
+    const variants = Array.isArray(item.colorVariants) ? item.colorVariants : [];
+    for (const vs of variants) {
+      const varTotal = Math.max(0, Number(vs.puneStock || 0)) + Math.max(0, Number(vs.mumbaiStock || 0));
+      if (varTotal <= 0 && vs.variantSku) {
+        const key = `${String(item.sku).toUpperCase()}::${String(vs.variantSku).toUpperCase()}`;
+        targets.set(key, {
+          key,
+          sku: item.sku,
+          variantSku: vs.variantSku,
+          productName,
+          colorName: vs.colorName
+        });
+      }
+    }
+  }
+  return targets;
+}
+
+async function dispatchReplenishedBackInStockAlerts(
+  prevZeroTargets: Map<string, ZeroStockTarget>,
+  actorEmail: string
+): Promise<number> {
+  if (prevZeroTargets.size === 0) return 0;
+  const inventory = db.getInventory();
+  const invBySku = new Map(inventory.map((i) => [String(i.sku).toUpperCase(), i]));
+  let totalNotified = 0;
+
+  for (const target of prevZeroTargets.values()) {
+    const inv = invBySku.get(String(target.sku).toUpperCase());
+    if (!inv) continue;
+    let nowTotal = 0;
+    if (target.variantSku) {
+      const vs = (inv.colorVariants || []).find(
+        (v) => String(v.variantSku).toUpperCase() === String(target.variantSku).toUpperCase()
+      );
+      nowTotal = vs ? Math.max(0, Number(vs.puneStock || 0)) + Math.max(0, Number(vs.mumbaiStock || 0)) : 0;
+    } else {
+      nowTotal =
+        Math.max(0, Number(inv.stockByLocation?.punePrimaryHub || 0)) +
+        Math.max(0, Number(inv.stockByLocation?.mumbaiWarehouse || 0));
+    }
+    if (nowTotal > 0) {
+      try {
+        const res = await dispatchBackInStockNotifications({
+          sku: target.sku,
+          variantSku: target.variantSku,
+          productName: target.productName,
+          colorName: target.colorName,
+          actorEmail
+        });
+        totalNotified += res.notifiedCount;
+      } catch {
+        // Non-blocking notification failure should not fail ERP inventory save
+      }
+    }
+  }
+  return totalNotified;
+}
+
 // Permanent Inventory Stock & Safety Stock Adjustment (Row-locked in MySQL)
 apiRouter.post('/erp/inventory/adjust', requireErpAccess, async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -2269,6 +2529,7 @@ apiRouter.post('/erp/inventory/adjust', requireErpAccess, async (req: Authentica
         ? Number(safetyStock)
         : undefined;
     const cleanVariantSku = typeof variantSku === 'string' && variantSku.trim() ? variantSku.trim() : undefined;
+    const prevZeroTargets = snapshotZeroStockTargets();
     const updated = await db.updateInventoryStockAsync(
       sku,
       location,
@@ -2277,7 +2538,20 @@ apiRouter.post('/erp/inventory/adjust', requireErpAccess, async (req: Authentica
       parsedSafety,
       cleanVariantSku
     );
-    res.json({ success: true, inventoryItem: updated, lowStockAlerts: db.getLowStockAlerts() });
+    const backInStockNotified = await dispatchReplenishedBackInStockAlerts(prevZeroTargets, req.user!.email);
+    const lowStockAlerts = db.getLowStockAlerts();
+    if (
+      lowStockAlerts.lowStockSkus.length > 0 ||
+      lowStockAlerts.lowStockVariants.length > 0 ||
+      lowStockAlerts.lowStockBom.length > 0
+    ) {
+      void dispatchLowStockReorderAlertEmail({
+        triggerSource: 'STOCK_ADJUSTMENT',
+        triggeredBy: req.user!.email,
+        force: false
+      }).catch(() => {});
+    }
+    res.json({ success: true, inventoryItem: updated, lowStockAlerts, backInStockNotified });
   } catch (err: any) {
     const msg = typeof err?.message === 'string' ? err.message : 'Inventory adjustment failed';
     const isClientErr =
@@ -2300,6 +2574,75 @@ apiRouter.patch('/erp/inventory/:sku/safety-stock', requireErpAccess, async (req
     return res.json({ success: true, inventoryItem: updated, lowStockAlerts: db.getLowStockAlerts() });
   } catch (err: any) {
     return res.status(400).json({ error: err?.message || 'Failed to update safety stock.' });
+  }
+});
+
+// On-demand Store Manager Low-Stock & Reorder Alert Email Dispatch
+apiRouter.post('/erp/inventory/notify-low-stock', requireErpAccess, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const result = await dispatchLowStockReorderAlertEmail({
+      triggerSource: 'MANUAL_TRIGGER',
+      triggeredBy: req.user!.email,
+      force: true
+    });
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to dispatch low-stock alert email.' });
+  }
+});
+
+// Bespoke Monogram Workshop Queue (JSON)
+apiRouter.get('/erp/monograms', requireErpAccess, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const date = typeof req.query?.date === 'string' ? req.query.date.trim() : 'all';
+    const status = typeof req.query?.status === 'string' ? req.query.status.trim() : 'pending';
+    const sheet = getMonogramProductionJobs({ date, status });
+    return res.json({ success: true, ...sheet });
+  } catch (err: any) {
+    return res.status(400).json({ success: false, error: err?.message || 'Failed to load monogram queue.' });
+  }
+});
+
+// Bespoke Monogram Production Sheet Export (Binary PDF or Print-Ready HTML)
+apiRouter.get('/erp/monograms/production-sheet', async (req: Request, res: Response) => {
+  try {
+    const headerOrQueryToken =
+      req.headers.authorization ||
+      (typeof req.query.token === 'string' && req.query.token.trim()
+        ? `Bearer ${req.query.token.trim()}`
+        : undefined);
+
+    const user = await resolveAuthTokenAsync(headerOrQueryToken);
+    if (!user) {
+      return res.status(401).json({ error: 'Authentication required to access workshop production sheets.' });
+    }
+    if (user.role !== 'STORE_MANAGER' && user.role !== 'LOGISTICS_COORDINATOR') {
+      return res.status(403).json({ error: 'Access Denied: ERP or Store Management role required.' });
+    }
+
+    const date = typeof req.query?.date === 'string' ? req.query.date.trim() : 'all';
+    const status = typeof req.query?.status === 'string' ? req.query.status.trim() : 'pending';
+    const format = typeof req.query?.format === 'string' ? req.query.format.trim().toLowerCase() : 'pdf';
+    if (format !== 'pdf' && format !== 'html') {
+      return res.status(400).json({ error: 'Invalid format. Supported formats: pdf, html.' });
+    }
+
+    const sheet = getMonogramProductionJobs({ date, status });
+    const safeTag = sheet.dateFilter === 'all' ? 'All-Pending' : sheet.dateFilter;
+
+    if (format === 'html') {
+      const html = renderMonogramProductionSheetHtml(sheet);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Disposition', `inline; filename="Bharatvarsh-Monogram-Sheet-${safeTag}.html"`);
+      return res.send(html);
+    }
+
+    const pdfBuf = renderMonogramProductionSheetPdf(sheet);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="Bharatvarsh-Monogram-Sheet-${safeTag}.pdf"`);
+    return res.send(pdfBuf);
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to generate monogram production sheet.' });
   }
 });
 
@@ -2365,6 +2708,11 @@ apiRouter.post('/erp/quotes/push-order', requireErpAccess, async (req: Authentic
     const lead = req.body?.leadId
       ? db.getCorporateGiftingLeads().find(l => l.id === req.body.leadId)
       : undefined;
+    void dispatchLowStockReorderAlertEmail({
+      triggerSource: 'CORPORATE_QUOTE',
+      triggeredBy: req.user!.email,
+      force: false
+    }).catch(() => {});
     res.status(201).json({ success: true, order, lead });
   } catch (err: any) {
     const msg = typeof err?.message === 'string' ? err.message : 'Failed to push quote to ERP Sales Order';
@@ -2747,6 +3095,46 @@ apiRouter.get('/admin/reports/daily-orders-excel', requireStoreManagementAccess,
   }
 });
 
+apiRouter.get('/admin/reports/gstr1-summary', requireErpAccess, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const month = typeof req.query?.month === 'string' ? req.query.month.trim() : undefined;
+    const summary = getGstr1PeriodSummary(month);
+    res.json({ success: true, summary });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Failed to compute GSTR-1 summary.' });
+  }
+});
+
+apiRouter.get('/admin/reports/gstr1-export', requireErpAccess, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const month = typeof req.query?.month === 'string' ? req.query.month.trim() : undefined;
+    const format = typeof req.query?.format === 'string' ? req.query.format.trim().toLowerCase() : 'xlsx';
+    if (format !== 'xlsx' && format !== 'csv') {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid export format. Supported formats: xlsx, csv.'
+      });
+    }
+
+    if (format === 'csv') {
+      const exported = generateGstr1CsvExport(month);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+      return res.send(exported.buffer);
+    }
+
+    const exported = generateGstr1ExcelWorkbook(month);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+    res.send(exported.buffer);
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Failed to generate GSTR-1 export.' });
+  }
+});
+
 apiRouter.get('/store-management/integrations-status', requireStoreManagementAccess, (req: AuthenticatedRequest, res: Response) => {
   res.json({ success: true, integrations: getIntegrationsReadiness() });
 });
@@ -2894,6 +3282,67 @@ apiRouter.post('/store-management/gst-toggle', requireMasterAdminAccess, async (
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
+});
+
+// Master Super-Admin Sandbox Reset: Clears all transactional orders, GST invoices, credit notes,
+// warranties, care kits, carts, and personalization vectors while preserving catalog & settings.
+apiRouter.post('/admin/reset-transactional-data', requireMasterAdminAccess, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const result = await db.resetTransactionalDataAsync(req.user!.email);
+    res.json({
+      success: true,
+      ...result,
+      message: `Sandbox transactional data cleared (${result.cleared.orders} orders, ${result.cleared.invoices} GST invoices, ${result.cleared.creditNotes} credit notes, ${result.cleared.warranties} warranties, ${result.cleared.careKits} care kits, ${result.cleared.carts} carts, ${result.cleared.personalizationVectors} personalization vectors). Next Order: ${result.nextOrderNumber}, Next Invoice: ${result.nextInvoiceNumber}.`
+    });
+  } catch (err: any) {
+    const msg = typeof err?.message === 'string' ? err.message : 'Failed to reset transactional data.';
+    const status = msg.startsWith('Access Denied:') ? 403 : 500;
+    res.status(status).json({ error: msg });
+  }
+});
+
+// Master Super-Admin Automated Database Backup Download (Timestamped JSON or MySQL .sql Snapshot)
+apiRouter.get('/admin/backup', requireMasterAdminAccess, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const rawFormat = typeof req.query?.format === 'string' ? req.query.format.trim().toLowerCase() : 'json';
+    if (rawFormat !== 'json' && rawFormat !== 'sql') {
+      return res.status(400).json({ error: 'Invalid backup format. Supported formats: json, sql.' });
+    }
+    const backup = generateDatabaseBackupExport({
+      format: rawFormat as BackupFormat,
+      actorEmail: req.user!.email
+    });
+    res.setHeader('Content-Type', backup.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${backup.filename}"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Backup-Exported-At', backup.exportedAt);
+    res.setHeader('X-Backup-Record-Counts', JSON.stringify(backup.counts));
+    return res.status(200).send(backup.buffer);
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to generate database backup snapshot.' });
+  }
+});
+
+// Live SEO Discovery & Sitemap Telemetry for Store Management
+apiRouter.get('/store-management/seo-discovery-status', requireStoreManagementAccess, (req: AuthenticatedRequest, res: Response) => {
+  const forwardedProto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim();
+  const host = req.get('host');
+  const rawOrigin = process.env.APP_URL || (host ? `${forwardedProto || req.protocol}://${host}` : '');
+  const origin = resolveSafePublicOrigin(rawOrigin);
+  const summary = buildSitemapXml({
+    origin,
+    catalog: db.getCatalog()
+  });
+  return res.json({
+    success: true,
+    origin,
+    sitemapUrl: `${origin}/sitemap.xml`,
+    robotsUrl: `${origin}/robots.txt`,
+    urlCount: summary.urlCount,
+    categoryCount: summary.categoryCount,
+    productCount: summary.productCount,
+    generatedAt: summary.generatedAt
+  });
 });
 
 // Add Permitted Staff / Admin User ID (via UI) with Granular RBAC Role
@@ -3505,13 +3954,16 @@ apiRouter.post('/store-management/catalog', requireStoreManagementAccess, async 
     const { catalog } = req.body;
     if (!catalog) return res.status(400).json({ error: 'Catalog data is required' });
 
+    const prevZeroTargets = snapshotZeroStockTargets();
     const updatedCatalog = await db.saveCatalogAsync(catalog, req.user!.email);
+    const backInStockNotified = await dispatchReplenishedBackInStockAlerts(prevZeroTargets, req.user!.email);
     res.json({
       success: true,
       catalog: {
         ...updatedCatalog,
         categories: sortCategoriesWithPriority(updatedCatalog?.categories || [])
       },
+      backInStockNotified,
       message: 'Catalog updated successfully'
     });
   } catch (err: any) {
@@ -3529,6 +3981,427 @@ apiRouter.post('/store-management/catalog', requireStoreManagementAccess, async 
       lower.includes('maximum 4 product images');
     res.status(isValidationError ? 400 : 500).json({ error: msg });
   }
+});
+
+// Bulk Catalogue Export (.xlsx or .csv) — includes products, colour variants, pricing, HSN, GST, warranty & Pune/Mumbai stock
+apiRouter.get('/store-management/catalog/export', requireStoreManagementAccess, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const format = typeof req.query?.format === 'string' ? req.query.format.trim().toLowerCase() : 'xlsx';
+    if (format !== 'xlsx' && format !== 'csv') {
+      return res.status(400).json({ error: 'Invalid export format. Supported formats: xlsx, csv.' });
+    }
+    const exported = exportCatalogueFile(format);
+    if (format === 'csv') {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    } else {
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+    }
+    res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+    return res.send(exported.buffer);
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to export catalogue.' });
+  }
+});
+
+// Bulk Catalogue Import (.xlsx, .xls, .csv) — supports dryRun preview and atomic commit
+apiRouter.post('/store-management/catalog/import', requireStoreManagementAccess, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { fileBase64, filename, dryRun } = req.body || {};
+    if (typeof fileBase64 !== 'string' || !fileBase64.trim()) {
+      return res.status(400).json({ error: 'Spreadsheet file content (fileBase64) is required.' });
+    }
+    const cleanFilename = typeof filename === 'string' ? filename.trim() : 'catalogue.xlsx';
+    if (!/\.(xlsx|xls|csv)$/i.test(cleanFilename)) {
+      return res.status(400).json({ error: 'Unsupported file type. Please upload an .xlsx, .xls, or .csv file.' });
+    }
+
+    const stripped = fileBase64.includes(',') ? fileBase64.split(',').pop() || '' : fileBase64;
+    const buffer = Buffer.from(stripped, 'base64');
+    if (buffer.length === 0) {
+      return res.status(400).json({ error: 'Uploaded spreadsheet file is empty or invalid base64.' });
+    }
+    if (buffer.length > 6 * 1024 * 1024) {
+      return res.status(413).json({ error: 'Spreadsheet exceeds the 6 MB upload limit.' });
+    }
+
+    const prevZeroTargets = !dryRun ? snapshotZeroStockTargets() : new Map<string, ZeroStockTarget>();
+    const result = await importCatalogueSpreadsheet({
+      buffer,
+      filename: cleanFilename,
+      actorEmail: req.user!.email,
+      dryRun: Boolean(dryRun)
+    });
+
+    let backInStockNotified = 0;
+    if (!dryRun) {
+      backInStockNotified = await dispatchReplenishedBackInStockAlerts(prevZeroTargets, req.user!.email);
+    }
+
+    if (!dryRun && result.lowStockBreaches.length > 0) {
+      void dispatchLowStockReorderAlertEmail({
+        triggerSource: 'BULK_IMPORT',
+        triggeredBy: req.user!.email,
+        force: false
+      }).catch(() => {});
+    }
+
+    const latestCatalog = db.getCatalog();
+    return res.json({
+      success: true,
+      result,
+      backInStockNotified,
+      catalog: {
+        ...latestCatalog,
+        categories: sortCategoriesWithPriority(latestCatalog?.categories || [])
+      }
+    });
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || 'Failed to import catalogue spreadsheet.' });
+  }
+});
+
+// ==========================================
+// 5B. STOREFRONT CONVERSION: GUEST TRACKING, VERIFIED REVIEWS & BACK-IN-STOCK ALERTS
+// ==========================================
+
+function detectAllowedPatinaImageMagic(buffer: Buffer): { ext: string; mime: string } | null {
+  if (buffer.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return { ext: '.png', mime: 'image/png' };
+  }
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { ext: '.jpg', mime: 'image/jpeg' };
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buffer[0] === 0x52 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x46 &&
+    buffer[8] === 0x57 &&
+    buffer[9] === 0x45 &&
+    buffer[10] === 0x42 &&
+    buffer[11] === 0x50
+  ) {
+    return { ext: '.webp', mime: 'image/webp' };
+  }
+  return null;
+}
+
+function buildCourierTrackingUrl(courierPartner?: string, awbNumber?: string): string | null {
+  const cleanAwb = String(awbNumber || '').trim();
+  if (!cleanAwb) return null;
+  const partner = String(courierPartner || '').toUpperCase();
+  if (partner === 'DELHIVERY') {
+    return `https://www.delhivery.com/track/package/${encodeURIComponent(cleanAwb)}`;
+  }
+  return `https://shiprocket.co/tracking/${encodeURIComponent(cleanAwb)}`;
+}
+
+// Public Guest Order Tracking (Order Number + Email or Phone verification — PII minimized, uniform 404 anti-enumeration)
+apiRouter.post('/orders/track', (req: Request, res: Response) => {
+  const orderNumber = String(req.body?.orderNumber || '').trim();
+  const contact = String(req.body?.contact || '').trim();
+  if (!orderNumber || !contact) {
+    return res.status(400).json({ error: 'Please enter both your Order Number and the Email or Phone used at checkout.' });
+  }
+
+  const order = db.findOrderForGuestTracking(orderNumber, contact);
+  if (!order) {
+    return res.status(404).json({
+      error: 'We could not find an order matching those details. Please double-check your Order Number and Email or Phone.'
+    });
+  }
+
+  const firstName = String(order.customerName || 'Patron').trim().split(/\s+/)[0] || 'Patron';
+  const status = order.status;
+  const courierStatus = order.courierStatus;
+  const isCancelled = status === 'CANCELLED';
+  const isReturned = status === 'RETURNED' || courierStatus === 'RTO';
+  const isDelivered = status === 'DELIVERED' || courierStatus === 'DELIVERED';
+  const isDispatched =
+    isDelivered ||
+    status === 'DISPATCHED' ||
+    courierStatus === 'IN_TRANSIT' ||
+    courierStatus === 'OUT_FOR_DELIVERY';
+  const isQualityChecked = isDispatched || status === 'PROCESSING';
+
+  const milestones = [
+    {
+      key: 'CRAFTING',
+      label: 'Atelier Crafting & Monogramming',
+      description: 'Hide selection, saddle-stitching, and brass debossing at our Pune Primary Hub.',
+      completed: !isCancelled && (status === 'PROCESSING' || isDispatched),
+      active: !isCancelled && !isReturned && status === 'PROCESSING',
+      timestamp: order.createdAt
+    },
+    {
+      key: 'QUALITY_CHECK',
+      label: 'Quality Check & Beeswax Conditioning',
+      description: 'Final edge burnishing, brass hardware inspection, and organic beeswax coat.',
+      completed: !isCancelled && isDispatched,
+      active: !isCancelled && !isReturned && isQualityChecked && !isDispatched,
+      timestamp: isDispatched ? order.updatedAt : undefined
+    },
+    {
+      key: 'DISPATCHED',
+      label: `Dispatched via ${order.courierPartner || 'Shiprocket'}`,
+      description: order.awbNumber
+        ? `Handed over to ${order.courierPartner || 'Shiprocket'} · AWB ${order.awbNumber}`
+        : 'Courier consignment scheduled for dispatch from Pune Primary Hub.',
+      completed: !isCancelled && isDispatched,
+      active: !isCancelled && !isReturned && isDispatched && !isDelivered,
+      timestamp: isDispatched ? order.updatedAt : undefined
+    },
+    {
+      key: 'DELIVERED',
+      label: 'Delivered to Patron',
+      description: 'Heirloom delivered. 2-year brass hardware warranty & Care Guide active.',
+      completed: !isCancelled && isDelivered,
+      active: !isCancelled && !isReturned && isDelivered,
+      timestamp: order.deliveredAt || (isDelivered ? order.updatedAt : undefined)
+    }
+  ];
+
+  return res.json({
+    success: true,
+    tracking: {
+      orderNumber: order.orderNumber,
+      patronFirstName: firstName,
+      status: order.status,
+      courierStatus: order.courierStatus,
+      courierPartner: order.courierPartner || 'SHIPROCKET',
+      awbNumber: order.awbNumber || null,
+      trackingUrl: buildCourierTrackingUrl(order.courierPartner, order.awbNumber),
+      destinationCity: order.shippingAddress?.city || '',
+      destinationState: order.shippingAddress?.state || '',
+      createdAt: order.createdAt,
+      updatedAt: order.updatedAt,
+      deliveredAt: order.deliveredAt || null,
+      totalAmount: order.totalAmount,
+      isCancelled,
+      isReturned,
+      items: (order.items || []).map((it) => ({
+        productId: it.productId,
+        productName: it.productName,
+        colorName: it.colorName,
+        quantity: it.quantity,
+        hasMonogram: Boolean(it.customization?.monogramInitials)
+      })),
+      milestones
+    }
+  });
+});
+
+// Public Verified Reviews & Rating Summaries
+apiRouter.get('/reviews', (req: Request, res: Response) => {
+  const productId = typeof req.query?.productId === 'string' && req.query.productId.trim() ? req.query.productId.trim() : undefined;
+  const reviews = db.getApprovedReviews(productId);
+  const summaries = db.getReviewSummariesByProduct();
+  return res.json({ success: true, reviews, summaries });
+});
+
+// Authenticated Patron Review Eligibility Check
+apiRouter.get('/reviews/eligibility', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const productId = typeof req.query?.productId === 'string' ? req.query.productId.trim() : '';
+  if (!productId) {
+    return res.status(400).json({ error: 'productId query parameter is required.' });
+  }
+  const eligibility = db.getPatronReviewEligibility(req.user!.email, req.user!.uid, productId);
+  return res.json({ success: true, ...eligibility });
+});
+
+// Authenticated Patina Photo Upload (PNG/JPEG/WebP verified by magic bytes, ≤ 3 MB, path-confined)
+apiRouter.post('/reviews/upload-photo', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const rawDataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
+    const rawFilename = typeof req.body?.filename === 'string' ? req.body.filename.trim() : 'patina-photo.webp';
+    const match = rawDataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i);
+    if (!match) {
+      return res.status(400).json({ error: 'Invalid image payload. Please upload a PNG, JPEG, or WebP patina photo.' });
+    }
+    const declaredMime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(declaredMime)) {
+      return res.status(400).json({ error: 'Only PNG, JPEG, and WebP patina photos are allowed.' });
+    }
+
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length === 0) {
+      return res.status(400).json({ error: 'Uploaded patina photo is empty.' });
+    }
+    if (buffer.length > 3 * 1024 * 1024) {
+      return res.status(413).json({ error: 'Patina photo must be 3 MB or smaller.' });
+    }
+
+    const detected = detectAllowedPatinaImageMagic(buffer);
+    if (!detected) {
+      return res.status(400).json({ error: 'Could not verify image signature. Upload a valid PNG, JPEG, or WebP photo.' });
+    }
+
+    let finalBuffer: Buffer = buffer;
+    let finalExt = detected.ext;
+    let finalMime = detected.mime;
+    const optimized = await tryOptimizeLargeImageToWebp(buffer, detected.ext);
+    if (optimized.converted) {
+      finalBuffer = optimized.buffer;
+      finalExt = optimized.ext;
+      finalMime = optimized.mimeType;
+    }
+
+    const safeBase =
+      path
+        .basename(rawFilename, path.extname(rawFilename))
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 36) || 'patina';
+
+    const { imagesDir } = ensurePersistentUploadDirs(resolvePersistentUploadsDir());
+    const resolvedImagesDir = path.resolve(imagesDir);
+    const safeName = `patina-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${safeBase}${finalExt}`;
+    const targetPath = path.resolve(resolvedImagesDir, safeName);
+    if (!targetPath.startsWith(resolvedImagesDir + path.sep)) {
+      return res.status(400).json({ error: 'Invalid patina photo destination path.' });
+    }
+    fs.writeFileSync(targetPath, finalBuffer);
+
+    return res.status(201).json({
+      success: true,
+      url: `/assets/images/${safeName}`,
+      mimeType: finalMime,
+      sizeBytes: finalBuffer.length
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to upload patina photo.' });
+  }
+});
+
+// Authenticated Verified Patron Review Submission (held in PENDING until staff approval)
+apiRouter.post('/reviews', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { productId, rating, title, comment, patinaAgeLabel, photoUrls } = req.body || {};
+    if (!productId || typeof productId !== 'string') {
+      return res.status(400).json({ error: 'productId is required.' });
+    }
+    const review = await db.runAtomicMutation(() =>
+      db.createVerifiedReview({
+        customerEmail: req.user!.email,
+        customerId: req.user!.uid,
+        customerName: req.user!.name || 'Verified Patron',
+        productId: productId.trim(),
+        rating: Number(rating),
+        title: String(title || ''),
+        comment: String(comment || ''),
+        patinaAgeLabel: typeof patinaAgeLabel === 'string' ? patinaAgeLabel : undefined,
+        photoUrls: Array.isArray(photoUrls) ? photoUrls : []
+      })
+    );
+    return res.status(201).json({
+      success: true,
+      review,
+      message: 'Thank you! Your verified review has been submitted and will appear on the storefront once approved by our atelier team.'
+    });
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || 'Could not submit verified review.' });
+  }
+});
+
+// Staff Review Moderation List (Store Manager + Support Agent)
+apiRouter.get('/admin/reviews', requireCrmAccess, (req: AuthenticatedRequest, res: Response) => {
+  const statusParam = typeof req.query?.status === 'string' ? req.query.status.trim().toUpperCase() : 'ALL';
+  const allowedStatus = ['ALL', 'PENDING', 'APPROVED', 'REJECTED'].includes(statusParam)
+    ? (statusParam as 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED')
+    : 'ALL';
+  const allReviews = db.getAllReviewsForModeration('ALL');
+  const reviews = allowedStatus === 'ALL' ? allReviews : allReviews.filter((r) => r.status === allowedStatus);
+  const counts = {
+    all: allReviews.length,
+    pending: allReviews.filter((r) => r.status === 'PENDING').length,
+    approved: allReviews.filter((r) => r.status === 'APPROVED').length,
+    rejected: allReviews.filter((r) => r.status === 'REJECTED').length
+  };
+  return res.json({ success: true, reviews, counts });
+});
+
+// Staff Review Moderation Action (Approve / Reject)
+apiRouter.patch('/admin/reviews/:id', requireCrmAccess, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const reviewId = decodeURIComponent(String(req.params.id || '').trim());
+    const status = String(req.body?.status || '').trim().toUpperCase();
+    const moderationNote = typeof req.body?.moderationNote === 'string' ? req.body.moderationNote : undefined;
+    if (status !== 'APPROVED' && status !== 'REJECTED') {
+      return res.status(400).json({ error: 'Status must be APPROVED or REJECTED.' });
+    }
+    const updated = await db.runAtomicMutation(() =>
+      db.moderateReview(reviewId, status, req.user!.email, moderationNote)
+    );
+    return res.json({
+      success: true,
+      review: updated,
+      summaries: db.getReviewSummariesByProduct()
+    });
+  } catch (err: any) {
+    const msg = typeof err?.message === 'string' ? err.message : 'Failed to moderate review.';
+    return res.status(msg.toLowerCase().includes('not found') ? 404 : 400).json({ error: msg });
+  }
+});
+
+// Public Back-in-Stock Variant Alert Subscription
+apiRouter.post('/back-in-stock/subscribe', async (req: Request, res: Response) => {
+  try {
+    const { productId, variantId, variantSku, colorName, email, whatsapp } = req.body || {};
+    if (!productId || typeof productId !== 'string') {
+      return res.status(400).json({ error: 'productId is required.' });
+    }
+    const result = await db.runAtomicMutation(() =>
+      db.subscribeBackInStockAlert({
+        productId: productId.trim(),
+        variantId: typeof variantId === 'string' ? variantId.trim() : undefined,
+        variantSku: typeof variantSku === 'string' ? variantSku.trim() : undefined,
+        colorName: typeof colorName === 'string' ? colorName.trim() : undefined,
+        email: typeof email === 'string' ? email.trim() : undefined,
+        whatsapp: typeof whatsapp === 'string' ? whatsapp.trim() : undefined
+      })
+    );
+    return res.status(201).json({
+      success: true,
+      alert: result.alert,
+      alreadySubscribed: result.alreadySubscribed,
+      message: result.alreadySubscribed
+        ? 'You are already on the priority restock list for this piece — we will notify you as soon as Pune or Mumbai stock arrives.'
+        : 'Alert registered! We will notify you automatically the moment this colour variant is replenished.'
+    });
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || 'Failed to register back-in-stock alert.' });
+  }
+});
+
+// Staff Back-in-Stock Alerts Overview
+apiRouter.get('/admin/back-in-stock', requireErpAccess, (req: AuthenticatedRequest, res: Response) => {
+  const alerts = db.getAllBackInStockAlerts();
+  return res.json({
+    success: true,
+    alerts,
+    counts: {
+      waiting: alerts.filter((a) => a.status === 'WAITING').length,
+      notified: alerts.filter((a) => a.status === 'NOTIFIED').length
+    }
+  });
 });
 
 // ==========================================

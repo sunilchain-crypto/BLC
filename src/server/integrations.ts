@@ -1219,3 +1219,320 @@ export async function dispatchInboxAgentReply(params: {
     fallbackReason: 'Delivered via in-app Atelier live chat session'
   };
 }
+
+const LOW_STOCK_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
+const lowStockAlertCooldownMap = new Map<string, number>();
+
+export function resetLowStockAlertCooldownForTests(): void {
+  lowStockAlertCooldownMap.clear();
+}
+
+export async function dispatchLowStockReorderAlertEmail(params: {
+  triggerSource: 'ORDER_CHECKOUT' | 'CORPORATE_QUOTE' | 'STOCK_ADJUSTMENT' | 'BULK_IMPORT' | 'MANUAL_TRIGGER';
+  triggeredBy: string;
+  force?: boolean;
+}): Promise<{
+  sent: boolean;
+  skippedReason?: string;
+  recipients: string[];
+  skuCount: number;
+  variantCount: number;
+  bomCount: number;
+  deliveries: Array<{ recipient: string; mode: GatewayExecutionMode; messageId: string; fallbackReason?: string }>;
+}> {
+  const alerts = db.getLowStockAlerts();
+  const totalAlertItems =
+    alerts.lowStockSkus.length + alerts.lowStockVariants.length + alerts.lowStockBom.length;
+
+  const recipientsSet = new Set<string>(db.getStoreManagerAlertEmails());
+  const supportEmail = getSupportOrderEmailRecipient();
+  if (supportEmail && supportEmail.includes('@')) {
+    recipientsSet.add(supportEmail.trim().toLowerCase());
+  }
+  const recipients = Array.from(recipientsSet);
+
+  if (totalAlertItems === 0) {
+    return {
+      sent: false,
+      skippedReason: 'No products, colour variants, or BOM materials are currently below safety stock.',
+      recipients,
+      skuCount: 0,
+      variantCount: 0,
+      bomCount: 0,
+      deliveries: []
+    };
+  }
+
+  const now = Date.now();
+  const eligibleVariants = params.force
+    ? alerts.lowStockVariants
+    : alerts.lowStockVariants.filter((v) => {
+        const key = `var:${v.variantSku}`;
+        const last = lowStockAlertCooldownMap.get(key) || 0;
+        return now - last >= LOW_STOCK_ALERT_COOLDOWN_MS;
+      });
+  const eligibleSkus = params.force
+    ? alerts.lowStockSkus
+    : alerts.lowStockSkus.filter((s) => {
+        const key = `sku:${s.sku}`;
+        const last = lowStockAlertCooldownMap.get(key) || 0;
+        return now - last >= LOW_STOCK_ALERT_COOLDOWN_MS;
+      });
+  const eligibleBom = params.force
+    ? alerts.lowStockBom
+    : alerts.lowStockBom.filter((b) => {
+        const key = `bom:${b.id}`;
+        const last = lowStockAlertCooldownMap.get(key) || 0;
+        return now - last >= LOW_STOCK_ALERT_COOLDOWN_MS;
+      });
+
+  if (eligibleVariants.length === 0 && eligibleSkus.length === 0 && eligibleBom.length === 0) {
+    return {
+      sent: false,
+      skippedReason: 'Alert already dispatched within the 30-minute cooldown window.',
+      recipients,
+      skuCount: alerts.lowStockSkus.length,
+      variantCount: alerts.lowStockVariants.length,
+      bomCount: alerts.lowStockBom.length,
+      deliveries: []
+    };
+  }
+
+  for (const v of eligibleVariants) lowStockAlertCooldownMap.set(`var:${v.variantSku}`, now);
+  for (const s of eligibleSkus) lowStockAlertCooldownMap.set(`sku:${s.sku}`, now);
+  for (const b of eligibleBom) lowStockAlertCooldownMap.set(`bom:${b.id}`, now);
+
+  const variantRowsHtml = eligibleVariants
+    .map((v) => {
+      const reorderQty = Math.max(v.safetyThreshold * 2 - v.totalStock, 5);
+      const badgeColor = v.isOut ? '#991B1B' : '#92400E';
+      const badgeBg = v.isOut ? '#FEE2E2' : '#FEF3C7';
+      return `
+        <tr>
+          <td style="padding:8px;border:1px solid #E5DDD3;">
+            <strong>${escapeEmailHtml(v.productName)}</strong><br/>
+            <span style="font-family:monospace;font-size:11px;color:#5C4D3E;">${escapeEmailHtml(v.variantSku)} · ${escapeEmailHtml(v.colorName)}</span>
+          </td>
+          <td style="padding:8px;border:1px solid #E5DDD3;text-align:center;font-family:monospace;">${v.puneStock}</td>
+          <td style="padding:8px;border:1px solid #E5DDD3;text-align:center;font-family:monospace;">${v.mumbaiStock}</td>
+          <td style="padding:8px;border:1px solid #E5DDD3;text-align:center;font-family:monospace;">
+            <span style="display:inline-block;padding:2px 6px;border-radius:4px;background:${badgeBg};color:${badgeColor};font-weight:700;">${v.totalStock} / ${v.safetyThreshold}</span>
+          </td>
+          <td style="padding:8px;border:1px solid #E5DDD3;text-align:center;font-family:monospace;font-weight:700;">+${reorderQty} pcs</td>
+        </tr>`;
+    })
+    .join('');
+
+  const skuWithoutVariants = eligibleSkus.filter((s) => !Array.isArray(s.colorVariants) || s.colorVariants.length === 0);
+  const skuRowsHtml = skuWithoutVariants
+    .map((s) => {
+      const reorderQty = Math.max(s.safetyStock * 2 - s.totalStock, 5);
+      return `
+        <tr>
+          <td style="padding:8px;border:1px solid #E5DDD3;">
+            <strong>${escapeEmailHtml(s.name)}</strong><br/>
+            <span style="font-family:monospace;font-size:11px;color:#5C4D3E;">${escapeEmailHtml(s.sku)}</span>
+          </td>
+          <td style="padding:8px;border:1px solid #E5DDD3;text-align:center;font-family:monospace;">${s.stockByLocation.punePrimaryHub}</td>
+          <td style="padding:8px;border:1px solid #E5DDD3;text-align:center;font-family:monospace;">${s.stockByLocation.mumbaiWarehouse}</td>
+          <td style="padding:8px;border:1px solid #E5DDD3;text-align:center;font-family:monospace;font-weight:700;color:${s.isOut ? '#991B1B' : '#92400E'};">${s.totalStock} / ${s.safetyStock}</td>
+          <td style="padding:8px;border:1px solid #E5DDD3;text-align:center;font-family:monospace;font-weight:700;">+${reorderQty} pcs</td>
+        </tr>`;
+    })
+    .join('');
+
+  const bomSectionHtml =
+    eligibleBom.length > 0
+      ? `
+      <h3 style="margin:18px 0 8px;font-size:13px;color:#221C16;text-transform:uppercase;letter-spacing:0.06em;">Raw Materials (BOM) Below Safety Stock</h3>
+      <table style="width:100%;border-collapse:collapse;font-size:12px;">
+        <thead>
+          <tr style="background:#FAF7F2;">
+            <th style="padding:8px;border:1px solid #E5DDD3;text-align:left;">Material</th>
+            <th style="padding:8px;border:1px solid #E5DDD3;text-align:left;">Parent SKU</th>
+            <th style="padding:8px;border:1px solid #E5DDD3;text-align:center;">On Hand</th>
+            <th style="padding:8px;border:1px solid #E5DDD3;text-align:center;">Safety Threshold</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${eligibleBom
+            .map(
+              (b) => `
+            <tr>
+              <td style="padding:8px;border:1px solid #E5DDD3;"><strong>${escapeEmailHtml(b.materialName)}</strong></td>
+              <td style="padding:8px;border:1px solid #E5DDD3;font-family:monospace;">${escapeEmailHtml(b.parentSku)}</td>
+              <td style="padding:8px;border:1px solid #E5DDD3;text-align:center;font-family:monospace;color:#991B1B;font-weight:700;">${b.inventoryOnHand} ${escapeEmailHtml(b.unit)}</td>
+              <td style="padding:8px;border:1px solid #E5DDD3;text-align:center;font-family:monospace;">${b.effectiveSafetyStock} ${escapeEmailHtml(b.unit)}</td>
+            </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>`
+      : '';
+
+  const subject = `[Bharatvarsh ERP] Low-Stock Reorder Alert — ${eligibleVariants.length + skuWithoutVariants.length} Item(s) & ${eligibleBom.length} Material(s) Below Safety Stock`;
+
+  const html = `
+  <div style="font-family:Georgia,serif;background:#FAF7F2;padding:24px;color:#16120E;">
+    <div style="max-width:680px;margin:0 auto;background:#FFFFFF;border:1px solid #E5DDD3;border-radius:10px;overflow:hidden;">
+      <div style="background:#221C16;color:#FAF7F2;padding:18px 24px;">
+        <div style="font-size:10px;letter-spacing:0.16em;text-transform:uppercase;color:#D4A574;">Bharatvarsh Leathercrafts LLP · ERP Inventory Monitor</div>
+        <h2 style="margin:4px 0 0;font-size:18px;">Restock & Reorder Threshold Alert</h2>
+      </div>
+      <div style="padding:20px 24px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;font-size:13px;">
+        <p style="margin:0 0 14px;color:#5C4D3E;">
+          Trigger: <strong>${escapeEmailHtml(params.triggerSource)}</strong> · Initiated by <strong>${escapeEmailHtml(params.triggeredBy)}</strong> · ${escapeEmailHtml(new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }))} IST
+        </p>
+        ${
+          variantRowsHtml || skuRowsHtml
+            ? `
+          <h3 style="margin:0 0 8px;font-size:13px;color:#221C16;text-transform:uppercase;letter-spacing:0.06em;">Finished Pieces & Colour Variants Requiring Restock</h3>
+          <table style="width:100%;border-collapse:collapse;font-size:12px;">
+            <thead>
+              <tr style="background:#FAF7F2;">
+                <th style="padding:8px;border:1px solid #E5DDD3;text-align:left;">Product / Variant</th>
+                <th style="padding:8px;border:1px solid #E5DDD3;text-align:center;">Pune Hub</th>
+                <th style="padding:8px;border:1px solid #E5DDD3;text-align:center;">Mumbai</th>
+                <th style="padding:8px;border:1px solid #E5DDD3;text-align:center;">Total / Safety</th>
+                <th style="padding:8px;border:1px solid #E5DDD3;text-align:center;">Suggested Reorder</th>
+              </tr>
+            </thead>
+            <tbody>${variantRowsHtml}${skuRowsHtml}</tbody>
+          </table>`
+            : ''
+        }
+        ${bomSectionHtml}
+        <p style="margin:18px 0 0;font-size:11px;color:#786858;">
+          Open <strong>ERP & Warehouse → Stock by Location → Restock Needed</strong> to update Pune Primary Hub / Mumbai stock or issue a production batch.
+        </p>
+      </div>
+    </div>
+  </div>`;
+
+  const textLines = [
+    `BHARATVARSH LEATHERCRAFTS LLP — LOW-STOCK REORDER ALERT (${params.triggerSource})`,
+    ...eligibleVariants.map(
+      (v) => `- ${v.productName} [${v.colorName} / ${v.variantSku}]: ${v.totalStock} pcs left (Pune ${v.puneStock}, Mumbai ${v.mumbaiStock}, Safety ${v.safetyThreshold})`
+    ),
+    ...skuWithoutVariants.map(
+      (s) => `- ${s.name} [${s.sku}]: ${s.totalStock} pcs left (Safety ${s.safetyStock})`
+    ),
+    ...eligibleBom.map(
+      (b) => `- BOM ${b.materialName} (${b.parentSku}): ${b.inventoryOnHand} ${b.unit} left (Safety ${b.effectiveSafetyStock})`
+    )
+  ];
+
+  const deliveries: Array<{
+    recipient: string;
+    mode: GatewayExecutionMode;
+    messageId: string;
+    fallbackReason?: string;
+  }> = [];
+
+  for (const recipient of recipients) {
+    const res = await sendTransactionalEmail({
+      to: recipient,
+      subject,
+      text: textLines.join('\n'),
+      html
+    });
+    deliveries.push({
+      recipient,
+      mode: res.mode,
+      messageId: res.messageId,
+      fallbackReason: res.fallbackReason
+    });
+  }
+
+  db.logAudit(
+    params.triggeredBy,
+    'LOW_STOCK_ALERT_EMAIL',
+    'INVENTORY_ADJUSTMENT',
+    `Dispatched low-stock reorder alert (${params.triggerSource}) for ${eligibleVariants.length} variant(s), ${skuWithoutVariants.length} SKU(s), and ${eligibleBom.length} BOM material(s) to ${recipients.join(', ')}.`
+  );
+
+  return {
+    sent: true,
+    recipients,
+    skuCount: eligibleSkus.length,
+    variantCount: eligibleVariants.length,
+    bomCount: eligibleBom.length,
+    deliveries
+  };
+}
+
+export async function dispatchBackInStockNotifications(params: {
+  sku: string;
+  variantSku?: string;
+  productName: string;
+  colorName?: string;
+  actorEmail?: string;
+}): Promise<{
+  notifiedCount: number;
+  deliveries: Array<{ alertId: string; channel: 'EMAIL' | 'WHATSAPP'; destination: string; mode: GatewayExecutionMode }>;
+}> {
+  const waiting = db.getWaitingBackInStockAlerts(params.sku, params.variantSku);
+  if (waiting.length === 0) {
+    return { notifiedCount: 0, deliveries: [] };
+  }
+
+  const storefrontUrl = (process.env.APP_URL || 'https://bharatvarshcrafts.com').replace(/\/$/, '');
+  const deliveries: Array<{
+    alertId: string;
+    channel: 'EMAIL' | 'WHATSAPP';
+    destination: string;
+    mode: GatewayExecutionMode;
+  }> = [];
+  const notifiedIds: string[] = [];
+
+  for (const alert of waiting) {
+    const pieceLabel = alert.colorName || params.colorName
+      ? `${params.productName} (${alert.colorName || params.colorName})`
+      : params.productName;
+
+    if (alert.email) {
+      const html = `
+      <div style="font-family:Georgia,serif;background:#FAF7F2;padding:24px;color:#16120E;">
+        <div style="max-width:600px;margin:0 auto;background:#FFFFFF;border:1px solid #E5DDD3;border-radius:10px;overflow:hidden;">
+          <div style="background:#221C16;color:#FAF7F2;padding:18px 24px;">
+            <div style="font-size:10px;letter-spacing:0.16em;text-transform:uppercase;color:#C5A059;">Bharatvarsh Leathercrafts LLP · Atelier Restock Notice</div>
+            <h2 style="margin:6px 0 0;font-size:20px;">Back in Stock from Our Pune Bench</h2>
+          </div>
+          <div style="padding:22px 24px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;font-size:14px;line-height:1.6;">
+            <p style="margin:0 0 12px;">Good news — <strong>${escapeEmailHtml(pieceLabel)}</strong> has just been replenished and is available to reserve now.</p>
+            <p style="margin:0 0 18px;color:#5C4D3E;font-size:13px;">Our small-batch vegetable-tanned runs move quickly. Complimentary live brass debossing and 2-year hardware warranty registration apply.</p>
+            <a href="${escapeEmailHtml(storefrontUrl)}" style="display:inline-block;padding:11px 22px;background:#221C16;color:#FAF7F2;text-decoration:none;font-weight:700;border-radius:6px;font-size:13px;">Reserve Your Piece</a>
+          </div>
+        </div>
+      </div>`;
+
+      const res = await sendTransactionalEmail({
+        to: alert.email,
+        subject: `Back in Stock: ${pieceLabel} — Bharatvarsh Leathercrafts`,
+        text: `${pieceLabel} is back in stock at Bharatvarsh Leathercrafts LLP. Visit ${storefrontUrl} to reserve yours.`,
+        html
+      });
+      deliveries.push({ alertId: alert.id, channel: 'EMAIL', destination: alert.email, mode: res.mode });
+    }
+
+    if (alert.whatsapp) {
+      const waRes = await sendWhatsAppMessage({
+        toPhone: alert.whatsapp,
+        text: `Bharatvarsh Atelier Restock Alert: ${pieceLabel} is now back in stock! Reserve yours at ${storefrontUrl}`
+      });
+      deliveries.push({ alertId: alert.id, channel: 'WHATSAPP', destination: alert.whatsapp, mode: waRes.mode });
+    }
+
+    notifiedIds.push(alert.id);
+  }
+
+  await db.runAtomicMutation(() => db.markBackInStockAlertsNotified(notifiedIds));
+  db.logAudit(
+    params.actorEmail || 'system',
+    'BACK_IN_STOCK_NOTIFIED',
+    'INVENTORY_ADJUSTMENT',
+    `Notified ${notifiedIds.length} waiting patron(s) that ${params.productName}${params.colorName ? ` [${params.colorName}]` : ''} (${params.variantSku || params.sku}) is back in stock.`
+  );
+
+  return { notifiedCount: notifiedIds.length, deliveries };
+}

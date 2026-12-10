@@ -135,7 +135,9 @@ export const SalesKanban: React.FC<SalesKanbanProps> = ({ authToken, canPushToEr
   };
 
   useEffect(() => {
-    fetch('/api/catalog')
+    fetch('/api/catalog', {
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined
+    })
       .then(r => r.json())
       .then(data => {
         if (data?.success && Array.isArray(data.catalog?.products)) {
@@ -143,7 +145,7 @@ export const SalesKanban: React.FC<SalesKanbanProps> = ({ authToken, canPushToEr
         }
       })
       .catch(() => {});
-  }, []);
+  }, [authToken]);
 
   useEffect(() => {
     if (authToken) {

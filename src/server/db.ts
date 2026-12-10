@@ -39,9 +39,17 @@ import {
   LoyaltyTransaction,
   LoyaltyCreditStatus,
   PendingLoyaltyOrder,
-  PatronLoyaltySummary
+  PatronLoyaltySummary,
+  DEFAULT_WARRANTY_OPTION,
+  ProductReview,
+  ProductReviewStatus,
+  ProductReviewSummary,
+  BackInStockAlert,
+  Category,
+  Product
 } from '../types/index.ts';
 import { mysqlAdapter } from './mysqlAdapter.ts';
+import { generateSequentialSku } from '../utils/skuGenerator.ts';
 import { hashPassword, verifyPassword } from './security.ts';
 import {
   normalizePromoCode,
@@ -90,6 +98,8 @@ interface DatabaseState {
   knowledgeBase?: KnowledgeBaseEntry[];
   marketingSpends: MarketingSpendEntry[];
   loyaltyTransactions: LoyaltyTransaction[];
+  productReviews?: ProductReview[];
+  backInStockAlerts?: BackInStockAlert[];
 }
 
 class RelationalDatabase {
@@ -176,17 +186,60 @@ class RelationalDatabase {
   }
 
   private migrateLegacyState(raw: any): DatabaseState {
+    if (!raw || typeof raw !== 'object') {
+      return this.initializeSeedState();
+    }
+    // Guarantee every top-level state array is initialized even on fresh/partial MySQL or JSON snapshots
+    const stateArrayKeys: Array<keyof DatabaseState> = [
+      'customers',
+      'addresses',
+      'orders',
+      'hotStampingVectors',
+      'warranties',
+      'careKitDispatches',
+      'corporateGiftingLeads',
+      'supportTickets',
+      'carts',
+      'inventory',
+      'billOfMaterials',
+      'gstInvoices',
+      'gstCreditNotes',
+      'auditLogs',
+      'processedWebhookIds',
+      'marketingSpends',
+      'loyaltyTransactions'
+    ];
+    for (const key of stateArrayKeys) {
+      if (!Array.isArray(raw[key])) {
+        raw[key] = [];
+      }
+    }
+
     // Migrate legacy jaipurAtelier key -> punePrimaryHub if present in older snapshots
-    if (Array.isArray(raw.inventory)) {
-      raw.inventory = raw.inventory.map((inv: any) => {
-        if (inv.stockByLocation && inv.stockByLocation.jaipurAtelier !== undefined && inv.stockByLocation.punePrimaryHub === undefined) {
-          inv.stockByLocation = {
-            punePrimaryHub: inv.stockByLocation.jaipurAtelier,
-            mumbaiWarehouse: inv.stockByLocation.mumbaiWarehouse || 0
-          };
-        }
-        return inv;
-      });
+    raw.inventory = raw.inventory.map((inv: any) => {
+      if (inv.stockByLocation && inv.stockByLocation.jaipurAtelier !== undefined && inv.stockByLocation.punePrimaryHub === undefined) {
+        inv.stockByLocation = {
+          punePrimaryHub: inv.stockByLocation.jaipurAtelier,
+          mumbaiWarehouse: inv.stockByLocation.mumbaiWarehouse || 0
+        };
+      }
+      return inv;
+    });
+    if (!raw.config || typeof raw.config !== 'object') {
+      raw.config = {
+        id: 'cfg_bharatvarsh_primary',
+        gstInvoicingEnabled: true,
+        masterSuperAdmins: [...MASTER_AUTHORIZED_ACCOUNTS],
+        permittedStoreManagers: [...MASTER_AUTHORIZED_ACCOUNTS],
+        abandonmentThresholdMinutes: 15,
+        patronIdleTimeoutMinutes: 30,
+        staffIdleTimeoutMinutes: 15,
+        primaryHubCity: 'Pune',
+        supplierGstin: process.env.BHARATVARSH_GSTIN || '27AABCB1234F1Z8',
+        gstRatePercent: 18,
+        updatedAt: new Date().toISOString(),
+        lastUpdatedBy: 'system'
+      };
     }
     if (raw.config) {
       raw.config.primaryHubCity = 'Pune';
@@ -234,59 +287,44 @@ class RelationalDatabase {
         }));
       }
     }
-    if (Array.isArray(raw.billOfMaterials)) {
-      raw.billOfMaterials = raw.billOfMaterials.map((b: any) => ({
-        ...b,
-        safetyStock: typeof b.safetyStock === 'number' ? b.safetyStock : b.unit === 'PIECES' ? 20 : 100
-      }));
-    }
-    if (Array.isArray(raw.customers)) {
-      raw.customers = raw.customers.map((c: any) => ({
-        ...c,
-        wishlist: Array.isArray(c.wishlist) ? c.wishlist : [],
-        isActive: c.isActive !== false,
-        deletedAt: c.deletedAt ?? null
-      }));
-    }
+    raw.billOfMaterials = raw.billOfMaterials.map((b: any) => ({
+      ...b,
+      safetyStock: typeof b.safetyStock === 'number' ? b.safetyStock : b.unit === 'PIECES' ? 20 : 100
+    }));
+    raw.customers = raw.customers.map((c: any) => ({
+      ...c,
+      wishlist: Array.isArray(c.wishlist) ? c.wishlist : [],
+      tags: Array.isArray(c.tags) ? c.tags : [],
+      isActive: c.isActive !== false,
+      deletedAt: c.deletedAt ?? null
+    }));
     if (!raw.patronCredentials || typeof raw.patronCredentials !== 'object') {
       raw.patronCredentials = {};
     }
-    if (Array.isArray(raw.hotStampingVectors)) {
-      raw.hotStampingVectors = raw.hotStampingVectors.map((v: any) => ({
-        ...v,
-        ...(v.previewImageUrl ? { previewImageUrl: this.normalizeImageUrl(v.previewImageUrl) } : {})
-      }));
-    }
-    if (Array.isArray(raw.carts)) {
-      raw.carts = raw.carts.map((cart: any) => ({
-        ...cart,
-        items: Array.isArray(cart.items)
-          ? cart.items.map((item: any) => ({
-              ...item,
-              ...(item.imageUrl ? { imageUrl: this.normalizeImageUrl(item.imageUrl) } : {})
-            }))
-          : []
-      }));
-    }
-    if (Array.isArray(raw.orders)) {
-      raw.orders = raw.orders.map((ord: any) => ({
-        ...ord,
-        items: Array.isArray(ord.items)
-          ? ord.items.map((item: any) => ({
-              ...item,
-              ...(item.imageUrl ? { imageUrl: this.normalizeImageUrl(item.imageUrl) } : {})
-            }))
-          : []
-      }));
-    }
+    raw.hotStampingVectors = raw.hotStampingVectors.map((v: any) => ({
+      ...v,
+      ...(v.previewImageUrl ? { previewImageUrl: this.normalizeImageUrl(v.previewImageUrl) } : {})
+    }));
+    raw.carts = raw.carts.map((cart: any) => ({
+      ...cart,
+      items: Array.isArray(cart.items)
+        ? cart.items.map((item: any) => ({
+            ...item,
+            ...(item.imageUrl ? { imageUrl: this.normalizeImageUrl(item.imageUrl) } : {})
+          }))
+        : []
+    }));
+    raw.orders = raw.orders.map((ord: any) => ({
+      ...ord,
+      items: Array.isArray(ord.items)
+        ? ord.items.map((item: any) => ({
+            ...item,
+            ...(item.imageUrl ? { imageUrl: this.normalizeImageUrl(item.imageUrl) } : {})
+          }))
+        : []
+    }));
     if (!Array.isArray(raw.knowledgeBase) || raw.knowledgeBase.length === 0) {
       raw.knowledgeBase = this.getDefaultKnowledgeBaseEntries();
-    }
-    if (!Array.isArray(raw.marketingSpends)) {
-      raw.marketingSpends = [];
-    }
-    if (!Array.isArray(raw.loyaltyTransactions)) {
-      raw.loyaltyTransactions = [];
     }
     return raw as DatabaseState;
   }
@@ -402,7 +440,7 @@ class RelationalDatabase {
     } catch (e) {
       console.warn('[DB] Failed to load local persistent store, initializing seed state:', e);
     }
-    const seed = this.initializeSeedState();
+    const seed = this.migrateLegacyState(this.initializeSeedState());
     this.persistToDiskOnly(seed);
     return seed;
   }
@@ -790,6 +828,27 @@ class RelationalDatabase {
     }
   }
 
+  public normalizeWarrantyOption(raw?: unknown): string {
+    if (typeof raw !== 'string') return DEFAULT_WARRANTY_OPTION;
+    const cleaned = raw.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+    if (!cleaned) return DEFAULT_WARRANTY_OPTION;
+    return cleaned.slice(0, 200);
+  }
+
+  public parseWarrantyYears(warrantyOption: string): number {
+    const lower = (warrantyOption || '').trim().toLowerCase();
+    if (!lower || lower === 'no warranty' || lower === 'none') return 0;
+    const match = lower.match(/(\d+)\s*[-]?\s*year/);
+    if (match) {
+      const parsed = parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return Math.min(25, parsed);
+      }
+    }
+    if (lower.includes('lifetime')) return 25;
+    return 2;
+  }
+
   private normalizeCatalogAssets(catalog: any): { catalog: any; changed: boolean } {
     if (!catalog || !Array.isArray(catalog.products)) {
       return { catalog, changed: false };
@@ -807,6 +866,7 @@ class RelationalDatabase {
         .slice(0, 4);
       const nextPrimaryImage = nextImages[0] || '';
       const nextVideoUrl = typeof prod.videoUrl === 'string' ? this.normalizeImageUrl(prod.videoUrl) : '';
+      const nextWarrantyOption = this.normalizeWarrantyOption(prod.warrantyOption);
 
       let variantChanged = false;
       let nextVariants = prod.colorVariants;
@@ -829,13 +889,15 @@ class RelationalDatabase {
         nextImages.some((img: string, idx: number) => img !== prod.images[idx]);
       const primaryChanged = prod.image !== nextPrimaryImage;
       const videoChanged = Boolean(prod.videoUrl) && nextVideoUrl !== prod.videoUrl;
+      const warrantyChanged = prod.warrantyOption !== nextWarrantyOption;
 
-      if (!imagesChanged && !primaryChanged && !videoChanged && !variantChanged) {
+      if (!imagesChanged && !primaryChanged && !videoChanged && !variantChanged && !warrantyChanged) {
         return prod;
       }
       changed = true;
       const updated = {
         ...prod,
+        warrantyOption: nextWarrantyOption,
         images: nextImages,
         image: nextPrimaryImage
       };
@@ -1000,6 +1062,7 @@ class RelationalDatabase {
         isActive: isAvailable,
         allowCustomization: prod.allowCustomization !== false,
         allowBioCactus: prod.allowBioCactus !== false,
+        warrantyOption: this.normalizeWarrantyOption(prod.warrantyOption),
         ...(enrichedVariants ? { colorVariants: enrichedVariants } : {})
       };
     });
@@ -1017,12 +1080,18 @@ class RelationalDatabase {
     const cleanProducts: any[] = [];
 
     for (const rawProd of rawProducts) {
-      const normalizedSku = typeof rawProd?.sku === 'string' ? rawProd.sku.trim().toUpperCase() : '';
-      if (!normalizedSku) {
-        throw new Error(`Product "${rawProd?.name || rawProd?.id || 'Unnamed'}" SKU cannot be empty.`);
+      let rawSkuStr = typeof rawProd?.sku === 'string' ? rawProd.sku.trim() : '';
+      if (!rawSkuStr) {
+        rawSkuStr = generateSequentialSku(
+          String(rawProd?.category || ''),
+          String(rawProd?.productType || ''),
+          rawProducts,
+          { excludeProductId: rawProd?.id, extraReservedSkus: seenSkus }
+        );
       }
+      const normalizedSku = rawSkuStr.toUpperCase();
       if (seenSkus.has(normalizedSku)) {
-        throw new Error(`Duplicate SKU detected: "${rawProd.sku.trim()}". Every catalog piece must have a unique SKU.`);
+        throw new Error(`Duplicate SKU detected: "${rawSkuStr}". Every catalog piece must have a unique SKU.`);
       }
       seenSkus.add(normalizedSku);
 
@@ -1062,7 +1131,7 @@ class RelationalDatabase {
 
       const cleanColorVariants = this.normalizeColorVariants(
         rawProd.colorVariants,
-        String(rawProd.sku).trim(),
+        rawSkuStr,
         String(rawProd.name || normalizedSku),
         { strict: true, seenGlobalVariantSkus }
       );
@@ -1081,16 +1150,18 @@ class RelationalDatabase {
         images: _ignoredImages,
         seo: _ignoredSeo,
         colorVariants: _ignoredVariants,
+        warrantyOption: _ignoredWarranty,
         ...rest
       } = rawProd;
 
       const cleanedProduct: any = {
         ...rest,
-        sku: String(rawProd.sku).trim(),
+        sku: rawSkuStr,
         price: numPrice,
         allowCustomization: rawProd.allowCustomization !== false,
         allowBioCactus: rawProd.allowBioCactus !== false,
         careKitIncluded: rawProd.careKitIncluded !== false,
+        warrantyOption: this.normalizeWarrantyOption(rawProd.warrantyOption),
         images: normalizedImages,
         image: normalizedImages[0] || ''
       };
@@ -1543,211 +1614,11 @@ class RelationalDatabase {
       }
     ];
 
-    const orders: Order[] = [
-      {
-        id: 'ord_1001',
-        orderNumber: 'BVL-2026-1001',
-        customerId: 'cust_01_vip',
-        customerName: 'Vikramaditya Singhania',
-        customerEmail: 'vikram.singhania@heritagecrafts.in',
-        customerPhone: '+91 98201 12345',
-        status: 'DELIVERED',
-        currency: 'INR',
-        subtotal: 53700,
-        discountAmount: 0,
-        taxAmount: 9666,
-        shippingFee: 0,
-        totalAmount: 63366,
-        paymentGateway: 'RAZORPAY',
-        paymentId: 'pay_rzp_mock_9921',
-        paymentStatus: 'PAID',
-        items: [
-          {
-            id: 'item_101',
-            orderId: 'ord_1001',
-            productId: 'prod-t-brf-01',
-            productName: 'The Viceroy Diplomat Briefcase',
-            sku: 'BVL-TRV-BRF-01',
-            category: 'travell',
-            quantity: 1,
-            unitPrice: 28900,
-            leatherType: 'VEGETABLE_TANNED_HERITAGE',
-            customization: {
-              monogramInitials: 'V.A.S',
-              foilType: 'GOLD_FOIL',
-              placement: 'Top Flap Center'
-            },
-            hsnCode: '4202',
-            gstRate: 0.18,
-            taxAmount: 5202,
-            lineTotal: 34102
-          },
-          {
-            id: 'item_102',
-            orderId: 'ord_1001',
-            productId: 'prod-t-bpk-01',
-            productName: 'The Himalayan Transit Rucksack',
-            sku: 'BVL-TRV-BPK-01',
-            category: 'travell',
-            quantity: 1,
-            unitPrice: 24800,
-            leatherType: 'VEGETABLE_TANNED_HERITAGE',
-            customization: {
-              monogramInitials: 'V.A.S',
-              foilType: 'BLIND',
-              placement: 'Exterior Leather Tag'
-            },
-            hsnCode: '4202',
-            gstRate: 0.18,
-            taxAmount: 4464,
-            lineTotal: 29264
-          }
-        ],
-        shippingAddress: addresses[0],
-        billingAddress: addresses[0],
-        awbNumber: 'SR-PNQ-98442110',
-        courierPartner: 'SHIPROCKET',
-        courierStatus: 'DELIVERED',
-        createdAt: '2026-10-30T11:00:00Z',
-        updatedAt: '2026-11-03T16:00:00Z',
-        invoiceNumber: 'BVL/INV/26-27/0089',
-        isGstInvoiceGenerated: true
-      },
-      {
-        id: 'ord_1002',
-        orderNumber: 'BVL-2026-1002',
-        customerId: 'cust_02_recent',
-        customerName: 'Ananya Deshmukh',
-        customerEmail: 'ananya.deshmukh@gmail.com',
-        customerPhone: '+91 99887 65432',
-        status: 'DISPATCHED',
-        currency: 'INR',
-        subtotal: 14500,
-        discountAmount: 0,
-        taxAmount: 2610,
-        shippingFee: 0,
-        totalAmount: 17110,
-        paymentGateway: 'STRIPE',
-        paymentId: 'pi_str_mock_4421',
-        paymentStatus: 'PAID',
-        items: [
-          {
-            id: 'item_103',
-            orderId: 'ord_1002',
-            productId: 'prod-w-purse-01',
-            productName: 'The Meera Structured Flap Purse',
-            sku: 'BVL-WOM-PRS-01',
-            category: 'women',
-            quantity: 1,
-            unitPrice: 14500,
-            leatherType: 'VEGETABLE_TANNED_HERITAGE',
-            customization: {
-              monogramInitials: 'A.D',
-              foilType: 'GOLD_FOIL',
-              placement: 'Front Flap Clasp'
-            },
-            hsnCode: '4202',
-            gstRate: 0.18,
-            taxAmount: 2610,
-            lineTotal: 17110
-          }
-        ],
-        shippingAddress: addresses[1],
-        billingAddress: addresses[1],
-        awbNumber: 'DLV-PNQ-7732190',
-        courierPartner: 'DELHIVERY',
-        courierStatus: 'IN_TRANSIT',
-        createdAt: '2026-11-08T14:20:00Z',
-        updatedAt: '2026-11-10T10:00:00Z',
-        invoiceNumber: 'BVL/INV/26-27/0090',
-        isGstInvoiceGenerated: true
-      }
-    ];
-
-    const hotStampingVectors: HotStampingVector[] = [
-      {
-        id: 'hsv_01',
-        customerId: 'cust_01_vip',
-        orderId: 'ord_1001',
-        productId: 'prod-t-brf-01',
-        productName: 'The Viceroy Diplomat Briefcase',
-        monogramText: 'V.A.S',
-        foilStyle: 'GOLD_FOIL',
-        fontFamily: 'CINZEL',
-        previewImageUrl: '/assets/images/custom_debossing_monogram_1794461810572.jpg',
-        recordedAt: '2026-10-30T10:45:00Z'
-      },
-      {
-        id: 'hsv_02',
-        customerId: 'cust_02_recent',
-        orderId: 'ord_1002',
-        productId: 'prod-w-purse-01',
-        productName: 'The Meera Structured Flap Purse',
-        monogramText: 'A.D',
-        foilStyle: 'GOLD_FOIL',
-        fontFamily: 'CINZEL',
-        previewImageUrl: '/assets/images/custom_debossing_monogram_1794461810572.jpg',
-        recordedAt: '2026-11-08T14:05:00Z'
-      }
-    ];
-
-    const warranties: WarrantyRegistration[] = [
-      {
-        id: 'war_01',
-        customerId: 'cust_01_vip',
-        customerName: 'Vikramaditya Singhania',
-        orderId: 'ord_1001',
-        productId: 'prod-t-brf-01',
-        productName: 'The Viceroy Diplomat Briefcase',
-        hardwareSerial: 'BRASS-VICEROY-9821A',
-        warrantyPeriodYears: 2,
-        startDate: '2026-10-30T00:00:00Z',
-        expiryDate: '2028-10-30T00:00:00Z',
-        status: 'ACTIVE',
-        claimCount: 0,
-        createdAt: '2026-10-30T11:00:00Z'
-      },
-      {
-        id: 'war_02',
-        customerId: 'cust_01_vip',
-        customerName: 'Vikramaditya Singhania',
-        orderId: 'ord_1001',
-        productId: 'prod-t-bpk-01',
-        productName: 'The Himalayan Transit Rucksack',
-        hardwareSerial: 'BRASS-RUCK-4412B',
-        warrantyPeriodYears: 2,
-        startDate: '2026-10-30T00:00:00Z',
-        expiryDate: '2028-10-30T00:00:00Z',
-        status: 'ACTIVE',
-        claimCount: 0,
-        createdAt: '2026-10-30T11:00:00Z'
-      }
-    ];
-
-    const careKitDispatches: CareKitDispatch[] = [
-      {
-        id: 'ck_01',
-        customerId: 'cust_01_vip',
-        orderId: 'ord_1001',
-        kitType: 'ORGANIC_BEESWAX_BALM_BRUSH',
-        dispatchDate: '2026-11-01T09:00:00Z',
-        awbNumber: 'SR-CARE-10029',
-        courier: 'SHIPROCKET',
-        status: 'DELIVERED',
-        digitalGuideSent: true
-      },
-      {
-        id: 'ck_02',
-        customerId: 'cust_02_recent',
-        orderId: 'ord_1002',
-        kitType: 'HERITAGE_LEATHER_ELIXIR',
-        dispatchDate: '2026-11-09T10:00:00Z',
-        awbNumber: 'DLV-CARE-5519',
-        courier: 'DELHIVERY',
-        status: 'DISPATCHED',
-        digitalGuideSent: true
-      }
-    ];
+    // Fresh deployments start strictly clean with zero demo transactional records
+    const orders: Order[] = [];
+    const hotStampingVectors: HotStampingVector[] = [];
+    const warranties: WarrantyRegistration[] = [];
+    const careKitDispatches: CareKitDispatch[] = [];
 
     const corporateGiftingLeads: CorporateGiftingLead[] = [
       {
@@ -1841,63 +1712,7 @@ class RelationalDatabase {
       }
     ];
 
-    const carts: CartRecord[] = [
-      {
-        id: 'cart_abandoned_01',
-        customerId: 'cust_03_atrisk',
-        email: 'karan.mehra@apextech.co',
-        phone: '+91 97112 34567',
-        items: [
-          {
-            productId: 'prod-t-bpk-01',
-            productName: 'The Himalayan Transit Rucksack',
-            sku: 'BVL-TRV-BPK-01',
-            unitPrice: 24800,
-            quantity: 1,
-            leatherType: 'VEGETABLE_TANNED_HERITAGE',
-            monogram: 'K.M',
-            foilStyle: 'GOLD_FOIL',
-            imageUrl: '/assets/images/product_travel_backpack_folio_1794461810700.jpg'
-          }
-        ],
-        subtotal: 24800,
-        currency: 'INR',
-        isAbandoned: true,
-        abandonedAt: '2026-11-11T12:00:00Z',
-        recoveryStage: 'DETECTED',
-        recoveryAttempts: 1,
-        lastRecoveryTriggerAt: '2026-11-11T12:15:00Z',
-        checkoutUrl: 'https://bharatvarshcrafts.com/checkout?resume=cart_abandoned_01',
-        lastActiveAt: '2026-11-11T11:40:00Z'
-      },
-      {
-        id: 'cart_abandoned_02',
-        email: 'priya.sharma_guest@gmail.com',
-        phone: '+91 98450 11223',
-        items: [
-          {
-            productId: 'prod-w-purse-01',
-            productName: 'The Meera Structured Flap Purse',
-            sku: 'BVL-WOM-PRS-01',
-            unitPrice: 14500,
-            quantity: 1,
-            leatherType: 'VEGETABLE_TANNED_HERITAGE',
-            monogram: 'P.S',
-            foilStyle: 'GOLD_FOIL',
-            imageUrl: '/assets/images/product_women_purse_bag_1794461810441.jpg'
-          }
-        ],
-        subtotal: 14500,
-        currency: 'INR',
-        isAbandoned: true,
-        abandonedAt: '2026-11-11T14:30:00Z',
-        recoveryStage: 'EMAIL_SENT',
-        recoveryAttempts: 1,
-        lastRecoveryTriggerAt: '2026-11-11T14:45:00Z',
-        checkoutUrl: 'https://bharatvarshcrafts.com/checkout?resume=cart_abandoned_02',
-        lastActiveAt: '2026-11-11T14:15:00Z'
-      }
-    ];
+    const carts: CartRecord[] = [];
 
     const inventory: ProductInventory[] = [
       {
@@ -2043,44 +1858,7 @@ class RelationalDatabase {
       }
     ];
 
-    const gstInvoices: GSTInvoice[] = [
-      {
-        id: 'inv_0089',
-        invoiceNumber: 'BVL/INV/26-27/0089',
-        orderId: 'ord_1001',
-        customerId: 'cust_01_vip',
-        supplierGstin: '27AABCB1234F1Z8',
-        invoiceDate: '2026-10-30T11:00:00Z',
-        supplyState: 'Maharashtra (Pune Primary Hub)',
-        placeOfSupply: 'Maharashtra',
-        isInterState: false,
-        taxableValue: 53700,
-        cgstAmount: 4833,
-        sgstAmount: 4833,
-        igstAmount: 0,
-        totalInvoiceAmount: 63366,
-        status: 'ISSUED',
-        pdfUrl: '/api/erp/invoices/BVL-INV-26-27-0089.pdf'
-      },
-      {
-        id: 'inv_0090',
-        invoiceNumber: 'BVL/INV/26-27/0090',
-        orderId: 'ord_1002',
-        customerId: 'cust_02_recent',
-        supplierGstin: '27AABCB1234F1Z8',
-        invoiceDate: '2026-11-08T14:20:00Z',
-        supplyState: 'Maharashtra (Pune Primary Hub)',
-        placeOfSupply: 'Maharashtra',
-        isInterState: false,
-        taxableValue: 14500,
-        cgstAmount: 1305,
-        sgstAmount: 1305,
-        igstAmount: 0,
-        totalInvoiceAmount: 17110,
-        status: 'ISSUED',
-        pdfUrl: '/api/erp/invoices/BVL-INV-26-27-0090.pdf'
-      }
-    ];
+    const gstInvoices: GSTInvoice[] = [];
 
     const gstCreditNotes: GSTCreditNote[] = [];
 
@@ -2144,6 +1922,9 @@ class RelationalDatabase {
       timestamp: new Date().toISOString(),
       ipAddress
     };
+    if (!Array.isArray(this.state.auditLogs)) {
+      this.state.auditLogs = [];
+    }
     this.state.auditLogs.unshift(entry);
     return entry;
   }
@@ -2395,6 +2176,20 @@ class RelationalDatabase {
       return role;
     }
     return 'STORE_MANAGER';
+  }
+
+  public getStoreManagerAlertEmails(): string[] {
+    const emails = new Set<string>();
+    for (const acc of MASTER_AUTHORIZED_ACCOUNTS) {
+      if (acc && acc.includes('@')) emails.add(acc.trim().toLowerCase());
+    }
+    for (const email of this.state.config.permittedStoreManagers || []) {
+      const clean = String(email || '').trim().toLowerCase();
+      if (clean && clean.includes('@') && this.getStaffRole(clean) === 'STORE_MANAGER') {
+        emails.add(clean);
+      }
+    }
+    return Array.from(emails);
   }
 
   public verifyAdminLogin(userId: string, password?: string): { valid: boolean; reason?: string } {
@@ -2827,7 +2622,10 @@ class RelationalDatabase {
       return { customer: undefined, wishlist: [], removed: false };
     }
 
-    const prev = Array.isArray(customer.wishlist) ? customer.wishlist : [];
+    if (!Array.isArray(customer.wishlist)) {
+      customer.wishlist = [];
+    }
+    const prev = customer.wishlist;
     const next = prev.filter(w => w.productId !== cleanId && w.sku !== cleanId);
     const removed = next.length < prev.length;
 
@@ -2845,8 +2643,47 @@ class RelationalDatabase {
 
     return {
       customer,
-      wishlist: this.enrichWishlistItems(customer.wishlist || []),
+      wishlist: this.enrichWishlistItems(Array.isArray(customer.wishlist) ? customer.wishlist : []),
       removed
+    };
+  }
+
+  public toggleCustomerWishlist(
+    caller: { email: string; uid?: string; name?: string },
+    productId: string
+  ): { customer: Customer; wishlist: EnrichedWishlistItem[]; added: boolean; removed: boolean; wishlisted: boolean } {
+    const cleanId = String(productId || '').trim();
+    const cleanEmail = String(caller.email || '').trim().toLowerCase();
+    const existingCustomer =
+      (cleanEmail ? this.getCustomerById(cleanEmail) : undefined) ||
+      (caller.uid ? this.getCustomerById(caller.uid) : undefined);
+
+    if (existingCustomer) {
+      if (!Array.isArray(existingCustomer.wishlist)) {
+        existingCustomer.wishlist = [];
+      }
+      const alreadySaved = existingCustomer.wishlist.some(
+        w => w.productId === cleanId || w.sku === cleanId
+      );
+      if (alreadySaved) {
+        const res = this.removeFromCustomerWishlist(caller, cleanId);
+        return {
+          customer: res.customer || existingCustomer,
+          wishlist: res.wishlist,
+          added: false,
+          removed: res.removed,
+          wishlisted: false
+        };
+      }
+    }
+
+    const res = this.addToCustomerWishlist(caller, cleanId);
+    return {
+      customer: res.customer,
+      wishlist: res.wishlist,
+      added: res.added,
+      removed: false,
+      wishlisted: true
     };
   }
 
@@ -3065,6 +2902,9 @@ class RelationalDatabase {
     const cleanEmail = data.email.trim().toLowerCase();
     const cleanPhone = (data.phone || '').replace(/\s+/g, '');
 
+    if (!Array.isArray(this.state.customers)) {
+      this.state.customers = [];
+    }
     let existing = this.state.customers.find(c => {
       if (c.email.toLowerCase() === cleanEmail) return true;
       if (data.identityUid && c.identityUid === data.identityUid) return true;
@@ -3189,34 +3029,37 @@ class RelationalDatabase {
   }
 
   public generateNextOrderNumber(year: number = new Date().getFullYear(), excludeOrderId?: string): string {
+    const orders = Array.isArray(this.state.orders) ? this.state.orders : [];
     const used = new Set(
-      this.state.orders
+      orders
         .filter(o => !excludeOrderId || o.id !== excludeOrderId)
         .map(o => String(o.orderNumber || '').trim().toUpperCase())
         .filter(Boolean)
     );
-    let maxSeq = 1000;
+    let maxSeq = 0;
     const exactYearRegex = new RegExp(`^BVL-${year}-(\\d+)$`, 'i');
-    for (const o of this.state.orders) {
+    for (const o of orders) {
       const seq =
         this.parseSequenceDigits(o.orderNumber, exactYearRegex) ||
         this.parseSequenceDigits(o.orderNumber, /^BVL-\d{4}-(\d+)$/i);
       if (seq > maxSeq) maxSeq = seq;
     }
     let nextSeq = maxSeq + 1;
-    let candidate = `BVL-${year}-${nextSeq}`;
+    let candidate = `BVL-${year}-${String(nextSeq).padStart(4, '0')}`;
     while (used.has(candidate.toUpperCase())) {
       nextSeq += 1;
-      candidate = `BVL-${year}-${nextSeq}`;
+      candidate = `BVL-${year}-${String(nextSeq).padStart(4, '0')}`;
     }
     return candidate;
   }
 
   public generateNextInvoiceNumber(excludeOrderId?: string): string {
+    const invoices = Array.isArray(this.state.gstInvoices) ? this.state.gstInvoices : [];
+    const orders = Array.isArray(this.state.orders) ? this.state.orders : [];
     const used = new Set<string>();
-    let maxSeq = 90;
+    let maxSeq = 0;
 
-    for (const inv of this.state.gstInvoices) {
+    for (const inv of invoices) {
       if (excludeOrderId && inv.orderId === excludeOrderId) continue;
       if (inv.invoiceNumber) {
         used.add(inv.invoiceNumber.trim().toUpperCase());
@@ -3225,7 +3068,7 @@ class RelationalDatabase {
       if (seq > maxSeq) maxSeq = seq;
     }
 
-    for (const ord of this.state.orders) {
+    for (const ord of orders) {
       if (excludeOrderId && ord.id === excludeOrderId) continue;
       if (ord.invoiceNumber) {
         used.add(ord.invoiceNumber.trim().toUpperCase());
@@ -3243,14 +3086,15 @@ class RelationalDatabase {
     return candidate;
   }
 
-  private generateNextCreditNoteNumber(): string {
+  public generateNextCreditNoteNumber(): string {
+    const creditNotes = Array.isArray(this.state.gstCreditNotes) ? this.state.gstCreditNotes : [];
     const used = new Set(
-      this.state.gstCreditNotes
+      creditNotes
         .map(cn => String(cn.creditNoteNumber || '').trim().toUpperCase())
         .filter(Boolean)
     );
     let maxSeq = 0;
-    for (const cn of this.state.gstCreditNotes) {
+    for (const cn of creditNotes) {
       const seq = this.parseSequenceDigits(cn.creditNoteNumber, /BVL\/CN\/[^/]+\/(\d+)$/i);
       if (seq > maxSeq) maxSeq = seq;
     }
@@ -3263,10 +3107,95 @@ class RelationalDatabase {
     return candidate;
   }
 
+  /**
+   * Master Super-Admin Sandbox Reset:
+   * Atomically clears all transactional orders, GST invoices, credit notes, warranties,
+   * care kits, carts, and personalization vectors across memory, store_db.json, and all
+   * normalized MySQL tables while keeping catalog, admin accounts, and operational settings intact.
+   */
+  public async resetTransactionalDataAsync(actorEmail: string): Promise<{
+    cleared: {
+      orders: number;
+      invoices: number;
+      creditNotes: number;
+      warranties: number;
+      careKits: number;
+      carts: number;
+      personalizationVectors: number;
+    };
+    nextOrderNumber: string;
+    nextInvoiceNumber: string;
+    nextCreditNoteNumber: string;
+  }> {
+    return this.withWriteLock(async () => {
+      if (!this.isMasterAuthorized(actorEmail)) {
+        throw new Error(
+          `Access Denied: ${actorEmail} is not a Master Super-Admin authorized to reset transactional data.`
+        );
+      }
+
+      const prevState = structuredClone(this.state);
+      const cleared = {
+        orders: Array.isArray(this.state.orders) ? this.state.orders.length : 0,
+        invoices: Array.isArray(this.state.gstInvoices) ? this.state.gstInvoices.length : 0,
+        creditNotes: Array.isArray(this.state.gstCreditNotes) ? this.state.gstCreditNotes.length : 0,
+        warranties: Array.isArray(this.state.warranties) ? this.state.warranties.length : 0,
+        careKits: Array.isArray(this.state.careKitDispatches) ? this.state.careKitDispatches.length : 0,
+        carts: Array.isArray(this.state.carts) ? this.state.carts.length : 0,
+        personalizationVectors: Array.isArray(this.state.hotStampingVectors)
+          ? this.state.hotStampingVectors.length
+          : 0
+      };
+
+      this.insideAtomicTransaction = true;
+      try {
+        this.state.orders = [];
+        this.state.gstInvoices = [];
+        this.state.gstCreditNotes = [];
+        this.state.warranties = [];
+        this.state.careKitDispatches = [];
+        this.state.carts = [];
+        this.state.hotStampingVectors = [];
+
+        this.appendAuditEntry(
+          actorEmail,
+          'RESET_TRANSACTIONAL_DATA',
+          'STORE_MANAGEMENT',
+          `Master Admin sandbox reset cleared ${cleared.orders} orders, ${cleared.invoices} GST invoices, ${cleared.creditNotes} credit notes, ${cleared.warranties} warranties, ${cleared.careKits} care kits, ${cleared.carts} carts, and ${cleared.personalizationVectors} personalization vectors. Sequence counters reset to 0001.`
+        );
+
+        if (mysqlAdapter.isConnected()) {
+          await mysqlAdapter.resetTransactionalData(this.state);
+        }
+        this.persistToDiskOnly();
+        this.lastPersistError = null;
+      } catch (err: any) {
+        this.state = prevState;
+        this.persistToDiskOnly();
+        this.lastPersistError = err?.message || 'Transactional data reset failed';
+        throw err;
+      } finally {
+        this.insideAtomicTransaction = false;
+      }
+
+      return {
+        cleared,
+        nextOrderNumber: this.generateNextOrderNumber(),
+        nextInvoiceNumber: this.generateNextInvoiceNumber(),
+        nextCreditNoteNumber: this.generateNextCreditNoteNumber()
+      };
+    });
+  }
+
   private buildInvoiceRecordFromOrder(order: Order, invoiceNumber: string): GSTInvoice {
     const shipState = order.shippingAddress?.state || order.billingAddress?.state || 'Maharashtra';
     const isInterState = shipState.trim().toLowerCase() !== 'maharashtra';
-    const taxable = Math.max(0, Number(order.subtotal || 0) - Number(order.discountAmount || 0));
+    const taxable = Math.max(
+      0,
+      Number(order.subtotal || 0) -
+        Number(order.discountAmount || 0) -
+        Number(order.loyaltyDiscountAmount || 0)
+    );
     const fallbackTaxRate = (this.state.config?.gstRatePercent || 18) / 100;
     const taxAmt =
       typeof order.taxAmount === 'number' ? order.taxAmount : Math.round(taxable * fallbackTaxRate);
@@ -3279,6 +3208,8 @@ class RelationalDatabase {
       invoiceNumber,
       orderId: order.id,
       customerId: order.customerId,
+      ...(order.buyerCompanyName ? { buyerCompanyName: order.buyerCompanyName } : {}),
+      ...(order.buyerGstin ? { customerGstin: order.buyerGstin } : {}),
       supplierGstin,
       invoiceDate: order.createdAt || new Date().toISOString(),
       supplyState: 'Maharashtra (Pune Primary Hub)',
@@ -3405,6 +3336,14 @@ class RelationalDatabase {
         }
         if (inv.customerId !== ord.customerId) {
           inv.customerId = ord.customerId;
+          changed = true;
+        }
+        if (ord.buyerCompanyName && inv.buyerCompanyName !== ord.buyerCompanyName) {
+          inv.buyerCompanyName = ord.buyerCompanyName;
+          changed = true;
+        }
+        if (ord.buyerGstin && inv.customerGstin !== ord.buyerGstin) {
+          inv.customerGstin = ord.buyerGstin;
           changed = true;
         }
         if (inv.pdfUrl !== expectedPdfUrl) {
@@ -3603,8 +3542,11 @@ class RelationalDatabase {
       }
     }
 
-    for (const item of newOrder.items) {
+    const catalogProducts = Array.isArray(this.catalogCache?.products) ? this.catalogCache.products : [];
+    for (let idx = 0; idx < newOrder.items.length; idx++) {
+      const item = newOrder.items[idx];
       if (item.customization && item.customization.monogramInitials) {
+        if (!Array.isArray(this.state.hotStampingVectors)) this.state.hotStampingVectors = [];
         this.state.hotStampingVectors.unshift({
           id: `hsv_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
           customerId: newOrder.customerId,
@@ -3618,21 +3560,43 @@ class RelationalDatabase {
         });
       }
 
-      this.state.warranties.push({
-        id: `war_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
-        customerId: newOrder.customerId,
-        customerName: newOrder.customerName,
-        orderId: newOrder.id,
-        productId: item.productId,
-        productName: item.productName,
-        hardwareSerial: `BVL-BRASS-${Math.floor(10000 + Math.random() * 90000)}`,
-        warrantyPeriodYears: 2,
-        startDate: new Date().toISOString(),
-        expiryDate: new Date(Date.now() + 2 * 365 * 24 * 60 * 60 * 1000).toISOString(),
-        status: 'ACTIVE',
-        claimCount: 0,
-        createdAt: new Date().toISOString()
-      });
+      const matchedCatalogProd = catalogProducts.find(
+        (p: any) => p.id === item.productId || (p.sku && item.sku && String(p.sku).toUpperCase() === String(item.sku).toUpperCase())
+      );
+      const resolvedWarrantyOption = this.normalizeWarrantyOption(
+        item.warrantyOption || matchedCatalogProd?.warrantyOption
+      );
+      const isNoWarranty = resolvedWarrantyOption.trim().toLowerCase() === 'no warranty';
+      const warrantyRegId = isNoWarranty
+        ? 'N/A'
+        : item.warrantyRegId && item.warrantyRegId.trim()
+        ? item.warrantyRegId.trim()
+        : `WRN-${newOrder.orderNumber}-${String(idx + 1).padStart(2, '0')}`;
+
+      item.warrantyOption = resolvedWarrantyOption;
+      item.warrantyRegId = warrantyRegId;
+
+      if (!isNoWarranty) {
+        const warrantyYears = Math.max(1, this.parseWarrantyYears(resolvedWarrantyOption));
+        const nowIso = new Date().toISOString();
+        this.state.warranties.push({
+          id: `war_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 5)}`,
+          customerId: newOrder.customerId,
+          customerName: newOrder.customerName,
+          orderId: newOrder.id,
+          productId: item.productId,
+          productName: item.productName,
+          hardwareSerial: warrantyRegId,
+          warrantyRegId,
+          warrantyOption: resolvedWarrantyOption,
+          warrantyPeriodYears: warrantyYears,
+          startDate: nowIso,
+          expiryDate: new Date(Date.now() + warrantyYears * 365 * 24 * 60 * 60 * 1000).toISOString(),
+          status: 'ACTIVE',
+          claimCount: 0,
+          createdAt: nowIso
+        });
+      }
     }
 
     // Automated Care Kit Dispatch from Pune Primary Hub
@@ -3652,7 +3616,10 @@ class RelationalDatabase {
     if (this.state.config.gstInvoicingEnabled) {
       const invNum = this.generateNextInvoiceNumber(newOrder.id);
       const isInterState = newOrder.shippingAddress?.state?.toLowerCase() !== 'maharashtra';
-      const taxable = Math.max(0, newOrder.subtotal - (newOrder.discountAmount || 0));
+      const taxable = Math.max(
+        0,
+        newOrder.subtotal - (newOrder.discountAmount || 0) - (newOrder.loyaltyDiscountAmount || 0)
+      );
       const fallbackTaxRate = (this.state.config.gstRatePercent || 18) / 100;
       const taxAmt = typeof newOrder.taxAmount === 'number' ? newOrder.taxAmount : Math.round(taxable * fallbackTaxRate);
       const cgst = isInterState ? 0 : Math.round(taxAmt / 2);
@@ -3665,6 +3632,8 @@ class RelationalDatabase {
         orderId: newOrder.id,
         customerId: newOrder.customerId,
         supplierGstin,
+        ...(newOrder.buyerGstin ? { customerGstin: newOrder.buyerGstin } : {}),
+        ...(newOrder.buyerCompanyName ? { buyerCompanyName: newOrder.buyerCompanyName } : {}),
         invoiceDate: newOrder.createdAt,
         supplyState: 'Maharashtra (Pune Primary Hub)',
         placeOfSupply: newOrder.shippingAddress?.state || 'Maharashtra',
@@ -3686,6 +3655,7 @@ class RelationalDatabase {
     newOrder.courierPartner = orderData.courierPartner || 'SHIPROCKET';
     newOrder.courierStatus = orderData.courierStatus || 'IN_TRANSIT';
 
+    if (!Array.isArray(this.state.orders)) this.state.orders = [];
     this.state.orders.unshift(newOrder);
     if (
       newOrder.shippingAddress?.street &&
@@ -3963,6 +3933,7 @@ class RelationalDatabase {
       uploadedBy: actorEmail,
       uploadedAt: entry.uploadedAt || nowIso
     };
+    if (!Array.isArray(this.state.knowledgeBase)) this.state.knowledgeBase = [];
     this.state.knowledgeBase.unshift(created);
     this.appendAuditEntry(
       actorEmail,
@@ -4133,6 +4104,7 @@ class RelationalDatabase {
       ...vector,
       id: `hsv_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`
     };
+    if (!Array.isArray(this.state.hotStampingVectors)) this.state.hotStampingVectors = [];
     this.state.hotStampingVectors.unshift(item);
     this.persistState();
     return item;
@@ -4169,6 +4141,7 @@ class RelationalDatabase {
       id: `corp_${Date.now()}`,
       createdAt: new Date().toISOString()
     };
+    if (!Array.isArray(this.state.corporateGiftingLeads)) this.state.corporateGiftingLeads = [];
     this.state.corporateGiftingLeads.unshift(newLead);
     this.logAudit('sales', 'ADD_CORP_LEAD', 'STORE_MANAGEMENT', `New corporate gifting lead from ${newLead.companyName}`);
     this.persistState();
@@ -4254,6 +4227,7 @@ class RelationalDatabase {
         }
       ]
     };
+    if (!Array.isArray(this.state.supportTickets)) this.state.supportTickets = [];
     this.state.supportTickets.unshift(ticket);
     this.persistState();
     return ticket;
@@ -4683,6 +4657,19 @@ class RelationalDatabase {
 
   public getLowStockAlerts(): {
     lowStockSkus: Array<ProductInventory & { totalStock: number; isOut: boolean }>;
+    lowStockVariants: Array<{
+      sku: string;
+      variantSku: string;
+      productName: string;
+      colorName: string;
+      colorHex: string;
+      puneStock: number;
+      mumbaiStock: number;
+      totalStock: number;
+      safetyThreshold: number;
+      parentSafetyStock: number;
+      isOut: boolean;
+    }>;
     lowStockBom: Array<BillOfMaterialsItem & { effectiveSafetyStock: number }>;
   } {
     const lowStockSkus = this.state.inventory
@@ -4692,6 +4679,46 @@ class RelationalDatabase {
       })
       .filter(inv => inv.totalStock <= inv.safetyStock);
 
+    const lowStockVariants: Array<{
+      sku: string;
+      variantSku: string;
+      productName: string;
+      colorName: string;
+      colorHex: string;
+      puneStock: number;
+      mumbaiStock: number;
+      totalStock: number;
+      safetyThreshold: number;
+      parentSafetyStock: number;
+      isOut: boolean;
+    }> = [];
+
+    for (const inv of this.state.inventory) {
+      const variants = Array.isArray(inv.colorVariants) ? inv.colorVariants : [];
+      if (variants.length === 0) continue;
+      const perVariantThreshold = Math.max(1, Math.ceil((inv.safetyStock || 5) / variants.length));
+      for (const v of variants) {
+        const puneStock = Math.max(0, Math.floor(Number(v.puneStock) || 0));
+        const mumbaiStock = Math.max(0, Math.floor(Number(v.mumbaiStock) || 0));
+        const totalStock = puneStock + mumbaiStock;
+        if (totalStock <= perVariantThreshold) {
+          lowStockVariants.push({
+            sku: inv.sku,
+            variantSku: v.variantSku,
+            productName: inv.name,
+            colorName: v.colorName,
+            colorHex: v.colorHex || '#8B4513',
+            puneStock,
+            mumbaiStock,
+            totalStock,
+            safetyThreshold: perVariantThreshold,
+            parentSafetyStock: inv.safetyStock,
+            isOut: totalStock <= 0
+          });
+        }
+      }
+    }
+
     const lowStockBom = this.state.billOfMaterials
       .map(b => ({
         ...b,
@@ -4699,7 +4726,7 @@ class RelationalDatabase {
       }))
       .filter(b => b.inventoryOnHand <= b.effectiveSafetyStock);
 
-    return { lowStockSkus, lowStockBom };
+    return { lowStockSkus, lowStockVariants, lowStockBom };
   }
 
   public getInvoices(): GSTInvoice[] {
@@ -4825,6 +4852,7 @@ class RelationalDatabase {
       createdAt: now,
       updatedAt: now
     };
+    if (!Array.isArray(this.state.marketingSpends)) this.state.marketingSpends = [];
     this.state.marketingSpends.unshift(entry);
     this.logAudit(
       actorEmail,
@@ -5199,6 +5227,7 @@ class RelationalDatabase {
       earnedAt: nowIso,
       createdAt: nowIso
     };
+    if (!Array.isArray(this.state.loyaltyTransactions)) this.state.loyaltyTransactions = [];
     this.state.loyaltyTransactions.unshift(redeemTx);
     customer.loyaltyPoints = Math.max(0, totalAvailable - pts);
     return pts;
@@ -5319,6 +5348,388 @@ class RelationalDatabase {
       expiryDays: LOYALTY_EXPIRY_DAYS,
       pendingOrders,
       transactions
+    };
+  }
+
+  // ==========================================
+  // VERIFIED PATRON REVIEWS & PATINA PHOTOS
+  // ==========================================
+
+  private ensureReviewsArray(): ProductReview[] {
+    if (!Array.isArray(this.state.productReviews)) {
+      this.state.productReviews = [];
+    }
+    return this.state.productReviews;
+  }
+
+  public getApprovedReviews(productId?: string): ProductReview[] {
+    const list = this.ensureReviewsArray().filter((r) => r.status === 'APPROVED');
+    const filtered = productId ? list.filter((r) => r.productId === productId) : list;
+    return filtered.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  public getReviewSummariesByProduct(): Record<string, ProductReviewSummary> {
+    const approved = this.ensureReviewsArray().filter((r) => r.status === 'APPROVED');
+    const grouped = new Map<string, { sum: number; count: number }>();
+    for (const r of approved) {
+      const cur = grouped.get(r.productId) || { sum: 0, count: 0 };
+      cur.sum += Math.min(5, Math.max(1, Number(r.rating) || 5));
+      cur.count += 1;
+      grouped.set(r.productId, cur);
+    }
+    const out: Record<string, ProductReviewSummary> = {};
+    for (const [productId, agg] of grouped.entries()) {
+      out[productId] = {
+        productId,
+        count: agg.count,
+        averageRating: Number((agg.sum / agg.count).toFixed(1))
+      };
+    }
+    return out;
+  }
+
+  public getAllReviewsForModeration(status?: ProductReviewStatus | 'ALL'): ProductReview[] {
+    const list = [...this.ensureReviewsArray()];
+    const filtered = status && status !== 'ALL' ? list.filter((r) => r.status === status) : list;
+    return filtered.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  public getPatronReviewEligibility(
+    customerEmail: string,
+    customerId: string,
+    productId: string
+  ): {
+    eligible: boolean;
+    alreadyReviewed: boolean;
+    reason?: string;
+    qualifyingOrder?: { orderId: string; orderNumber: string; colorName?: string; deliveredAt?: string };
+  } {
+    const cleanEmail = (customerEmail || '').trim().toLowerCase();
+    const customer = this.getCustomerById(cleanEmail) || this.getCustomerById(customerId);
+    const matchingOrders = this.state.orders.filter((o) => {
+      const owns =
+        (cleanEmail && (o.customerEmail || '').trim().toLowerCase() === cleanEmail) ||
+        (customer && o.customerId === customer.id) ||
+        (customerId && o.customerId === customerId);
+      if (!owns) return false;
+      const isDelivered = o.status === 'DELIVERED' || o.courierStatus === 'DELIVERED';
+      if (!isDelivered) return false;
+      return (o.items || []).some((it) => it.productId === productId);
+    });
+
+    if (matchingOrders.length === 0) {
+      return {
+        eligible: false,
+        alreadyReviewed: false,
+        reason: 'Only patrons with a delivered order of this piece can submit a verified review.'
+      };
+    }
+
+    const reviews = this.ensureReviewsArray();
+    for (const ord of matchingOrders) {
+      const existing = reviews.find(
+        (r) => r.orderId === ord.id && r.productId === productId && r.status !== 'REJECTED'
+      );
+      if (!existing) {
+        const matchedItem = (ord.items || []).find((it) => it.productId === productId);
+        return {
+          eligible: true,
+          alreadyReviewed: false,
+          qualifyingOrder: {
+            orderId: ord.id,
+            orderNumber: ord.orderNumber,
+            colorName: matchedItem?.colorName,
+            deliveredAt: ord.deliveredAt || ord.updatedAt
+          }
+        };
+      }
+    }
+
+    return {
+      eligible: false,
+      alreadyReviewed: true,
+      reason: 'You have already submitted a verified review for your delivered order of this piece.'
+    };
+  }
+
+  public createVerifiedReview(params: {
+    customerEmail: string;
+    customerId: string;
+    customerName: string;
+    productId: string;
+    rating: number;
+    title: string;
+    comment: string;
+    patinaAgeLabel?: string;
+    photoUrls?: string[];
+  }): ProductReview {
+    const eligibility = this.getPatronReviewEligibility(
+      params.customerEmail,
+      params.customerId,
+      params.productId
+    );
+    if (!eligibility.eligible || !eligibility.qualifyingOrder) {
+      throw new Error(eligibility.reason || 'Not eligible to review this piece.');
+    }
+
+    const catalogProducts = Array.isArray(this.catalogCache?.products) ? this.catalogCache.products : [];
+    const prod = catalogProducts.find((p: any) => p.id === params.productId);
+    const rating = Math.round(Number(params.rating));
+    if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
+      throw new Error('Rating must be between 1 and 5 stars.');
+    }
+
+    const title = String(params.title || '').trim().slice(0, 140);
+    const comment = String(params.comment || '').trim().slice(0, 2000);
+    if (title.length < 3 || comment.length < 10) {
+      throw new Error('Please provide a headline (min 3 characters) and review (min 10 characters).');
+    }
+
+    const safePhotos = (Array.isArray(params.photoUrls) ? params.photoUrls : [])
+      .map((u) => String(u || '').trim())
+      .filter((u) => u.startsWith('/assets/images/') || u.startsWith('/uploads/images/'))
+      .slice(0, 3);
+
+    const customer = this.getCustomerById(params.customerEmail) || this.getCustomerById(params.customerId);
+    const review: ProductReview = {
+      id: `rev_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      productId: params.productId,
+      productName: prod?.name || 'Bharatvarsh Leather Piece',
+      sku: prod?.sku || params.productId,
+      orderId: eligibility.qualifyingOrder.orderId,
+      orderNumber: eligibility.qualifyingOrder.orderNumber,
+      customerId: customer?.id || params.customerId,
+      customerName: customer?.fullName || params.customerName || 'Verified Patron',
+      colorName: eligibility.qualifyingOrder.colorName,
+      rating,
+      title,
+      comment,
+      patinaAgeLabel: params.patinaAgeLabel ? String(params.patinaAgeLabel).trim().slice(0, 48) : undefined,
+      photoUrls: safePhotos,
+      verifiedPurchase: true,
+      status: 'PENDING',
+      createdAt: new Date().toISOString()
+    };
+
+    const reviews = this.ensureReviewsArray();
+    reviews.unshift(review);
+    this.appendAuditEntry(
+      params.customerEmail,
+      'REVIEW_SUBMITTED',
+      'STORE_MANAGEMENT',
+      `Verified patron review submitted for ${review.productName} (${review.orderNumber}, ${review.rating}★, ${safePhotos.length} patina photo(s)) — awaiting moderation.`
+    );
+    return review;
+  }
+
+  public moderateReview(
+    reviewId: string,
+    status: 'APPROVED' | 'REJECTED',
+    actorEmail: string,
+    moderationNote?: string
+  ): ProductReview {
+    const reviews = this.ensureReviewsArray();
+    const rev = reviews.find((r) => r.id === reviewId);
+    if (!rev) {
+      throw new Error('Review not found.');
+    }
+    rev.status = status;
+    rev.moderatedBy = actorEmail;
+    rev.moderatedAt = new Date().toISOString();
+    if (moderationNote !== undefined) {
+      rev.moderationNote = String(moderationNote).trim().slice(0, 300);
+    }
+    this.appendAuditEntry(
+      actorEmail,
+      `REVIEW_${status}`,
+      'STORE_MANAGEMENT',
+      `${status} verified patron review ${rev.id} for ${rev.productName} (${rev.orderNumber}).`
+    );
+    return rev;
+  }
+
+  // ==========================================
+  // BACK-IN-STOCK ALERTS (VARIANT REPLENISHMENT)
+  // ==========================================
+
+  private ensureBackInStockArray(): BackInStockAlert[] {
+    if (!Array.isArray(this.state.backInStockAlerts)) {
+      this.state.backInStockAlerts = [];
+    }
+    return this.state.backInStockAlerts;
+  }
+
+  public subscribeBackInStockAlert(params: {
+    productId: string;
+    variantId?: string;
+    variantSku?: string;
+    colorName?: string;
+    email?: string;
+    whatsapp?: string;
+  }): { alert: BackInStockAlert; alreadySubscribed: boolean } {
+    const catalogProducts = Array.isArray(this.catalogCache?.products) ? this.catalogCache.products : [];
+    const prod = catalogProducts.find((p: any) => p.id === params.productId || p.sku === params.productId);
+    if (!prod) {
+      throw new Error('Product not found in catalogue.');
+    }
+
+    const cleanEmail = typeof params.email === 'string' ? params.email.trim().toLowerCase() : '';
+    const cleanPhoneRaw = typeof params.whatsapp === 'string' ? params.whatsapp.trim() : '';
+    const phoneDigits = cleanPhoneRaw.replace(/\D/g, '');
+    const normalizedWhatsapp =
+      phoneDigits.length === 10
+        ? `+91${phoneDigits}`
+        : phoneDigits.length === 12 && phoneDigits.startsWith('91')
+        ? `+${phoneDigits}`
+        : '';
+
+    if (!cleanEmail && !normalizedWhatsapp) {
+      throw new Error('Please enter a valid email address or 10-digit Indian WhatsApp mobile number.');
+    }
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    if (cleanPhoneRaw && !normalizedWhatsapp) {
+      throw new Error('Please enter a valid 10-digit Indian mobile number for WhatsApp alerts.');
+    }
+
+    const variants = Array.isArray(prod.colorVariants) ? prod.colorVariants : [];
+    const matchedVar = variants.find(
+      (v: ProductColorVariant) =>
+        (params.variantId && v.id === params.variantId) ||
+        (params.variantSku && String(v.variantSku).toUpperCase() === String(params.variantSku).toUpperCase())
+    );
+
+    const resolvedVariantSku = matchedVar?.variantSku || (params.variantSku ? String(params.variantSku).trim().toUpperCase() : undefined);
+    const resolvedColorName = matchedVar?.colorName || (params.colorName ? String(params.colorName).trim() : undefined);
+
+    const alerts = this.ensureBackInStockArray();
+    const duplicate = alerts.find(
+      (a) =>
+        a.status === 'WAITING' &&
+        a.productId === prod.id &&
+        (a.variantSku || '') === (resolvedVariantSku || '') &&
+        ((cleanEmail && a.email === cleanEmail) || (normalizedWhatsapp && a.whatsapp === normalizedWhatsapp))
+    );
+    if (duplicate) {
+      if (cleanEmail && !duplicate.email) duplicate.email = cleanEmail;
+      if (normalizedWhatsapp && !duplicate.whatsapp) duplicate.whatsapp = normalizedWhatsapp;
+      return { alert: duplicate, alreadySubscribed: true };
+    }
+
+    const alert: BackInStockAlert = {
+      id: `bis_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      productId: prod.id,
+      productName: prod.name,
+      sku: prod.sku,
+      variantId: matchedVar?.id || params.variantId,
+      variantSku: resolvedVariantSku,
+      colorName: resolvedColorName,
+      email: cleanEmail || undefined,
+      whatsapp: normalizedWhatsapp || undefined,
+      status: 'WAITING',
+      createdAt: new Date().toISOString()
+    };
+    alerts.unshift(alert);
+    this.appendAuditEntry(
+      cleanEmail || normalizedWhatsapp,
+      'BACK_IN_STOCK_SUBSCRIBED',
+      'STORE_MANAGEMENT',
+      `Patron registered back-in-stock alert for ${prod.name}${resolvedColorName ? ` [${resolvedColorName}]` : ''} (${resolvedVariantSku || prod.sku}).`
+    );
+    return { alert, alreadySubscribed: false };
+  }
+
+  public getWaitingBackInStockAlerts(sku: string, variantSku?: string): BackInStockAlert[] {
+    const cleanSku = String(sku || '').trim().toUpperCase();
+    const cleanVarSku = variantSku ? String(variantSku).trim().toUpperCase() : '';
+    return this.ensureBackInStockArray().filter((a) => {
+      if (a.status !== 'WAITING') return false;
+      if (String(a.sku || '').trim().toUpperCase() !== cleanSku) return false;
+      if (cleanVarSku) {
+        return !a.variantSku || String(a.variantSku).trim().toUpperCase() === cleanVarSku;
+      }
+      return true;
+    });
+  }
+
+  public markBackInStockAlertsNotified(alertIds: string[]): number {
+    if (!alertIds.length) return 0;
+    const idSet = new Set(alertIds);
+    const nowIso = new Date().toISOString();
+    let count = 0;
+    for (const a of this.ensureBackInStockArray()) {
+      if (idSet.has(a.id) && a.status === 'WAITING') {
+        a.status = 'NOTIFIED';
+        a.notifiedAt = nowIso;
+        count++;
+      }
+    }
+    return count;
+  }
+
+  public getAllBackInStockAlerts(): BackInStockAlert[] {
+    return [...this.ensureBackInStockArray()].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+
+  // ==========================================
+  // GUEST ORDER TRACKING LOOKUP
+  // ==========================================
+
+  public findOrderForGuestTracking(orderNumber: string, contact: string): Order | undefined {
+    const cleanOrderNum = String(orderNumber || '').trim().toUpperCase();
+    const cleanContact = String(contact || '').trim().toLowerCase();
+    const contactDigits = cleanContact.replace(/\D/g, '').slice(-10);
+    if (!cleanOrderNum || !cleanContact) return undefined;
+
+    return this.state.orders.find((o) => {
+      if (String(o.orderNumber || '').trim().toUpperCase() !== cleanOrderNum) return false;
+      const emailMatch =
+        cleanContact.includes('@') &&
+        String(o.customerEmail || '').trim().toLowerCase() === cleanContact;
+      const orderDigits = String(o.customerPhone || '').replace(/\D/g, '').slice(-10);
+      const phoneMatch = contactDigits.length === 10 && orderDigits === contactDigits;
+      return emailMatch || phoneMatch;
+    });
+  }
+
+  // ==========================================
+  // MASTER ADMIN SANITIZED BACKUP SNAPSHOT
+  // ==========================================
+
+  public getSanitizedBackupSnapshot(): {
+    catalog: { categories: Category[]; products: Product[] };
+    state: Omit<DatabaseState, 'patronCredentials'>;
+    mysqlStatus: ReturnType<typeof mysqlAdapter.getStatus>;
+    redactedFields: string[];
+  } {
+    const rawCatalog = this.getCatalog();
+    const catalogClone = structuredClone({
+      categories: Array.isArray(rawCatalog?.categories) ? rawCatalog.categories : [],
+      products: Array.isArray(rawCatalog?.products) ? rawCatalog.products : []
+    });
+
+    const stateClone = structuredClone(this.state);
+    delete (stateClone as any).patronCredentials;
+
+    if (stateClone.config && Array.isArray(stateClone.config.adminCredentials)) {
+      stateClone.config.adminCredentials = stateClone.config.adminCredentials.map((u: AdminUserCredential) => ({
+        ...u,
+        passwordHash: u.passwordHash ? '[REDACTED]' : ''
+      }));
+    }
+
+    return {
+      catalog: catalogClone,
+      state: stateClone,
+      mysqlStatus: mysqlAdapter.getStatus(),
+      redactedFields: [
+        'state.patronCredentials (password hashes)',
+        'state.config.adminCredentials[].passwordHash',
+        'server environment secrets & gateway keys (.env)'
+      ]
     };
   }
 }

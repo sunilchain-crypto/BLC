@@ -13,10 +13,23 @@ import {
   Copy,
   MessageCircle,
   Mail,
-  ExternalLink
+  ExternalLink,
+  Bell,
+  Star,
+  Camera,
+  CheckCircle2,
+  Loader2,
+  Trash2
 } from 'lucide-react';
-import { CartItem, Product, ProductColorVariant } from '../types/index.ts';
+import {
+  CartItem,
+  Product,
+  ProductColorVariant,
+  ProductReview,
+  ProductReviewSummary
+} from '../types/index.ts';
 import { resolveVideoEmbed } from '../utils/videoEmbed.ts';
+import { convertImageFileToWebp } from '../utils/imageToWebp.ts';
 
 interface ProductDetailModalProps {
   product: Product | null;
@@ -31,11 +44,27 @@ interface ProductDetailModalProps {
   onAddToCart: (item: CartItem) => void;
   customerId?: string;
   authToken?: string;
+  userEmail?: string;
+  userPhone?: string;
+  onOpenAuth?: () => void;
+  onReviewsUpdated?: (summaries: Record<string, ProductReviewSummary>) => void;
 }
 
-function getVariantStockTotal(v: ProductColorVariant): number {
+function isVariantInStock(v: ProductColorVariant): boolean {
+  if (typeof v.inStock === 'boolean') return v.inStock;
+  if (typeof v.stockCount === 'number') return v.stockCount > 0;
+  if (typeof v.puneStock === 'number' || typeof v.mumbaiStock === 'number') {
+    return (Number(v.puneStock) || 0) + (Number(v.mumbaiStock) || 0) > 0;
+  }
+  return true;
+}
+
+function getOptionalVariantStockCount(v: ProductColorVariant): number | undefined {
   if (typeof v.stockCount === 'number') return Math.max(0, v.stockCount);
-  return Math.max(0, Number(v.puneStock) || 0) + Math.max(0, Number(v.mumbaiStock) || 0);
+  if (typeof v.puneStock === 'number' || typeof v.mumbaiStock === 'number') {
+    return Math.max(0, Number(v.puneStock) || 0) + Math.max(0, Number(v.mumbaiStock) || 0);
+  }
+  return undefined;
 }
 
 function pickInitialVariant(product: Product | null, preferredVariantId?: string): ProductColorVariant | null {
@@ -46,8 +75,8 @@ function pickInitialVariant(product: Product | null, preferredVariantId?: string
     if (exact) return exact;
   }
   const def = variants.find((v) => v.isDefault);
-  if (def && getVariantStockTotal(def) > 0) return def;
-  return variants.find((v) => getVariantStockTotal(v) > 0) || def || variants[0];
+  if (def && isVariantInStock(def)) return def;
+  return variants.find((v) => isVariantInStock(v)) || def || variants[0];
 }
 
 function resolveGalleryImagesForVariant(
@@ -100,7 +129,11 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   onClose,
   onAddToCart,
   customerId,
-  authToken
+  authToken,
+  userEmail,
+  userPhone,
+  onOpenAuth,
+  onReviewsUpdated
 }) => {
   const initialVariant = pickInitialVariant(product, initialVariantId);
   const initialImages = resolveGalleryImagesForVariant(product, initialVariant);
@@ -123,6 +156,32 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const [shareStatusNote, setShareStatusNote] = useState<string | null>(null);
   const shareMenuRef = useRef<HTMLDivElement | null>(null);
 
+  // Back-in-Stock Alert State
+  const [restockEmail, setRestockEmail] = useState<string>(userEmail || '');
+  const [restockWhatsapp, setRestockWhatsapp] = useState<string>(userPhone || '');
+  const [restockSubmitting, setRestockSubmitting] = useState(false);
+  const [restockFeedback, setRestockFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  // Verified Patron Reviews & Patina Photos State
+  const [reviews, setReviews] = useState<ProductReview[]>([]);
+  const [reviewsLoading, setReviewsLoading] = useState(false);
+  const [reviewEligibility, setReviewEligibility] = useState<{
+    eligible: boolean;
+    alreadyReviewed: boolean;
+    reason?: string;
+    qualifyingOrder?: { orderId: string; orderNumber: string; colorName?: string; deliveredAt?: string };
+  } | null>(null);
+  const [showReviewForm, setShowReviewForm] = useState(false);
+  const [reviewRating, setReviewRating] = useState<number>(5);
+  const [reviewTitle, setReviewTitle] = useState('');
+  const [reviewComment, setReviewComment] = useState('');
+  const [reviewPatinaAge, setReviewPatinaAge] = useState('1–3 Months Patina');
+  const [reviewPhotos, setReviewPhotos] = useState<string[]>([]);
+  const [reviewPhotoUploading, setReviewPhotoUploading] = useState(false);
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
+  const [reviewFeedback, setReviewFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [lightboxPhotoUrl, setLightboxPhotoUrl] = useState<string | null>(null);
+
   useEffect(() => {
     if (!product) return;
     const initVar = pickInitialVariant(product, initialVariantId);
@@ -143,7 +202,75 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     setIsShareOpen(false);
     setShareCopied(false);
     setShareStatusNote(null);
+    setRestockFeedback(null);
+    setShowReviewForm(false);
+    setReviewFeedback(null);
+    setReviewTitle('');
+    setReviewComment('');
+    setReviewRating(5);
+    setReviewPhotos([]);
+    setLightboxPhotoUrl(null);
   }, [product?.id, initialVariantId, product?.allowBioCactus, product?.allowCustomization]);
+
+  useEffect(() => {
+    if (userEmail && !restockEmail) setRestockEmail(userEmail);
+    if (userPhone && !restockWhatsapp) setRestockWhatsapp(userPhone);
+  }, [userEmail, userPhone]);
+
+  useEffect(() => {
+    setRestockFeedback(null);
+  }, [selectedVariantId]);
+
+  useEffect(() => {
+    if (!product?.id) return;
+    let cancelled = false;
+    setReviewsLoading(true);
+
+    fetch(`/api/reviews?productId=${encodeURIComponent(product.id)}`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled) return;
+        if (data?.success && Array.isArray(data.reviews)) {
+          setReviews(data.reviews);
+          if (data.summaries && onReviewsUpdated) {
+            onReviewsUpdated(data.summaries);
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setReviewsLoading(false);
+      });
+
+    if (authToken) {
+      fetch(`/api/reviews/eligibility?productId=${encodeURIComponent(product.id)}`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      })
+        .then((res) => res.json())
+        .then((data) => {
+          if (cancelled) return;
+          if (data?.success) {
+            setReviewEligibility({
+              eligible: Boolean(data.eligible),
+              alreadyReviewed: Boolean(data.alreadyReviewed),
+              reason: data.reason,
+              qualifyingOrder: data.qualifyingOrder
+            });
+          } else {
+            setReviewEligibility(null);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setReviewEligibility(null);
+        });
+    } else {
+      setReviewEligibility(null);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [product?.id, authToken]);
 
   useEffect(() => {
     if (!isShareOpen) return;
@@ -180,15 +307,16 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const videoUrl = resolveVideoUrlForVariant(product, selectedVariant);
   const hasAnyCatalogStock =
     product.inStock !== false && (product.stockCount === undefined || product.stockCount > 0);
-  const selectedVariantStock = selectedVariant ? getVariantStockTotal(selectedVariant) : undefined;
+  const selectedVariantStock = selectedVariant ? getOptionalVariantStockCount(selectedVariant) : undefined;
   const isAvailable = selectedVariant
-    ? hasAnyCatalogStock && (selectedVariantStock ?? 0) > 0
+    ? hasAnyCatalogStock && isVariantInStock(selectedVariant)
     : hasAnyCatalogStock;
-  const maxStock = selectedVariant
-    ? selectedVariantStock!
-    : typeof product.stockCount === 'number'
-    ? product.stockCount
-    : Infinity;
+  const maxStock =
+    typeof selectedVariantStock === 'number'
+      ? selectedVariantStock
+      : typeof product.stockCount === 'number'
+      ? product.stockCount
+      : Infinity;
   const effectiveBagQty =
     selectedVariant && Array.isArray(cartItems)
       ? cartItems
@@ -200,7 +328,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           .reduce((sum, it) => sum + it.quantity, 0)
       : bagQuantityForProduct;
   const remainingStock = Math.max(0, maxStock - effectiveBagQty);
-  const isAtBagLimit = isAvailable && remainingStock <= 0;
+  const isAtBagLimit = isAvailable && Number.isFinite(maxStock) && remainingStock <= 0;
   const effectiveGstPercent =
     typeof product.gstRate === 'number'
       ? Number((product.gstRate * 100).toFixed(2))
@@ -339,6 +467,157 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     onClose();
   };
 
+  const handleSubscribeBackInStock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!restockEmail.trim() && !restockWhatsapp.trim()) {
+      setRestockFeedback({
+        type: 'error',
+        message: 'Please enter an email address or 10-digit WhatsApp mobile number.'
+      });
+      return;
+    }
+    setRestockSubmitting(true);
+    setRestockFeedback(null);
+    try {
+      const res = await fetch('/api/back-in-stock/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productId: product.id,
+          variantId: selectedVariant?.id,
+          variantSku: selectedVariant?.variantSku,
+          colorName: selectedVariant?.colorName,
+          email: restockEmail.trim() || undefined,
+          whatsapp: restockWhatsapp.trim() || undefined
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setRestockFeedback({
+          type: 'error',
+          message: data?.error || 'Could not register restock alert.'
+        });
+      } else {
+        setRestockFeedback({
+          type: 'success',
+          message:
+            data?.message ||
+            'Alert registered! We will notify you automatically once this colour variant is back in stock.'
+        });
+      }
+    } catch {
+      setRestockFeedback({
+        type: 'error',
+        message: 'Network error while saving your restock alert. Please try again.'
+      });
+    } finally {
+      setRestockSubmitting(false);
+    }
+  };
+
+  const handlePatinaPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0 || !authToken) return;
+    const remainingSlots = Math.max(0, 3 - reviewPhotos.length);
+    if (remainingSlots === 0) return;
+
+    setReviewPhotoUploading(true);
+    setReviewFeedback(null);
+    try {
+      const selectedFiles = Array.from(files).slice(0, remainingSlots);
+      const uploadedUrls: string[] = [];
+      for (const rawFile of selectedFiles) {
+        const converted = await convertImageFileToWebp(rawFile, 1400, 0.82);
+        const fileToRead = converted.file;
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Failed to read selected photo.'));
+          reader.readAsDataURL(fileToRead);
+        });
+        const uploadRes = await fetch('/api/reviews/upload-photo', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`
+          },
+          body: JSON.stringify({ dataUrl, filename: fileToRead.name })
+        });
+        const uploadData = await uploadRes.json();
+        if (!uploadRes.ok || !uploadData?.url) {
+          throw new Error(uploadData?.error || 'Patina photo upload failed.');
+        }
+        uploadedUrls.push(uploadData.url);
+      }
+      setReviewPhotos((prev) => [...prev, ...uploadedUrls].slice(0, 3));
+    } catch (err: any) {
+      setReviewFeedback({
+        type: 'error',
+        message: err?.message || 'Could not upload patina photo.'
+      });
+    } finally {
+      setReviewPhotoUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSubmitVerifiedReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authToken) return;
+    setReviewSubmitting(true);
+    setReviewFeedback(null);
+    try {
+      const res = await fetch('/api/reviews', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({
+          productId: product.id,
+          rating: reviewRating,
+          title: reviewTitle.trim(),
+          comment: reviewComment.trim(),
+          patinaAgeLabel: reviewPatinaAge,
+          photoUrls: reviewPhotos
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setReviewFeedback({
+          type: 'error',
+          message: data?.error || 'Could not submit review.'
+        });
+      } else {
+        setReviewFeedback({
+          type: 'success',
+          message:
+            data?.message ||
+            'Your verified review has been submitted and will publish after atelier moderation.'
+        });
+        setShowReviewForm(false);
+        setReviewTitle('');
+        setReviewComment('');
+        setReviewPhotos([]);
+        setReviewEligibility((prev) =>
+          prev ? { ...prev, eligible: false, alreadyReviewed: true } : prev
+        );
+      }
+    } catch {
+      setReviewFeedback({
+        type: 'error',
+        message: 'Network error while submitting your review.'
+      });
+    } finally {
+      setReviewSubmitting(false);
+    }
+  };
+
+  const averageReviewRating =
+    reviews.length > 0
+      ? Number((reviews.reduce((sum, r) => sum + (Number(r.rating) || 5), 0) / reviews.length).toFixed(1))
+      : 0;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-[#16120E]/70 backdrop-blur-sm animate-fadeIn">
       <div className="relative w-full max-w-4xl max-h-[92vh] overflow-y-auto bg-[#FAF7F2] rounded-xl border border-[#221C16]/15 shadow-2xl text-[#221C16]">
@@ -451,7 +730,11 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             <div className="mt-4 pt-4 border-t border-[#221C16]/10 space-y-2.5 text-xs text-[#5C4D3E]">
               <div className="flex items-center gap-2.5">
                 <Shield className="w-4 h-4 text-[#8B4513] shrink-0" />
-                <span>2-Year Hardware & Solid Brass Rivet Warranty Included</span>
+                <span>
+                  {(product.warrantyOption || '2-Year Solid Brass Hardware Warranty').trim().toLowerCase() === 'no warranty'
+                    ? 'Standard Craftsmanship Piece (No Separate Warranty Registration)'
+                    : `${product.warrantyOption || '2-Year Solid Brass Hardware Warranty'} Included`}
+                </span>
               </div>
               <div className="flex items-center gap-2.5">
                 <Droplets className="w-4 h-4 text-[#8B4513] shrink-0" />
@@ -659,9 +942,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {colorVariants.map((variant) => {
-                      const vStock = getVariantStockTotal(variant);
                       const isSelected = variant.id === selectedVariant.id;
-                      const isVarOutOfStock = !hasAnyCatalogStock || vStock <= 0;
+                      const isVarOutOfStock = !hasAnyCatalogStock || !isVariantInStock(variant);
                       return (
                         <button
                           key={variant.id}
@@ -677,7 +959,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                             }
                           }}
                           aria-pressed={isSelected}
-                          title={`${variant.colorName}${isVarOutOfStock ? ' (Out of Stock)' : ` (${vStock} available)`}`}
+                          title={`${variant.colorName}${isVarOutOfStock ? ' (Out of Stock)' : ''}`}
                           className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs transition-all ${
                             isSelected
                               ? 'border-[#8B4513] bg-[#EBE4D5]/55 text-[#16120E] font-semibold ring-1 ring-[#8B4513]'
@@ -858,18 +1140,9 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             </div>
 
             <div className="mt-6 pt-4 border-t border-[#221C16]/10 space-y-2">
-              {Number.isFinite(maxStock) && isAvailable && (
-                <div className="flex items-center justify-between text-[11px] font-mono text-[#5C4D3E]">
-                  <span className="tabular-nums">
-                    {selectedVariant
-                      ? `Available Stock (${selectedVariant.colorName}): ${maxStock} pcs`
-                      : `Available Warehouse Stock: ${maxStock} pcs`}
-                  </span>
-                  {effectiveBagQty > 0 && (
-                    <span className="text-[#8B4513] font-semibold tabular-nums">
-                      {effectiveBagQty} already in bag
-                    </span>
-                  )}
+              {isAvailable && effectiveBagQty > 0 && (
+                <div className="flex items-center justify-end text-[11px] font-mono text-[#8B4513] font-semibold tabular-nums">
+                  <span>{effectiveBagQty} already in bag</span>
                 </div>
               )}
               <div className="flex flex-col sm:flex-row gap-2.5">
@@ -893,7 +1166,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     className="flex-1 py-3 px-6 text-sm font-mono font-semibold tracking-wider uppercase text-amber-900 bg-amber-100 border border-amber-300 rounded-lg cursor-not-allowed flex items-center justify-center gap-2"
                   >
                     <Ban className="w-4 h-4" />
-                    <span>Maximum Stock in Bag ({maxStock} Available)</span>
+                    <span>Maximum Quantity in Bag</span>
                   </button>
                 ) : (
                   <button
@@ -923,9 +1196,421 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   </button>
                 )}
               </div>
+
+              {/* Back-in-Stock Alert Widget when selected colour variant or piece is out of stock */}
+              {!isAvailable && (
+                <form
+                  onSubmit={handleSubscribeBackInStock}
+                  className="mt-3 p-4 rounded-xl bg-white border border-[#C5A059]/45 shadow-xs space-y-3"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <Bell className="w-4 h-4 text-[#8B4513] shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-xs font-semibold text-[#16120E]">
+                        Notify Me When{' '}
+                        {selectedVariant ? `${selectedVariant.colorName} ` : ''}
+                        Is Back in Stock
+                      </div>
+                      <p className="text-[11px] text-[#5C4D3E] mt-0.5">
+                        Leave your email or WhatsApp number and we will alert you automatically once our Pune or Mumbai hub is replenished.
+                      </p>
+                    </div>
+                  </div>
+
+                  {restockFeedback && (
+                    <div
+                      className={`p-2.5 rounded-lg text-xs flex items-start gap-2 ${
+                        restockFeedback.type === 'success'
+                          ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+                          : 'bg-red-50 border border-red-200 text-red-900'
+                      }`}
+                    >
+                      {restockFeedback.type === 'success' && (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                      )}
+                      <span>{restockFeedback.message}</span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="email"
+                      value={restockEmail}
+                      onChange={(e) => setRestockEmail(e.target.value)}
+                      placeholder="Email address (optional)"
+                      aria-label="Email for back-in-stock alert"
+                      className="w-full px-3 py-2 text-xs bg-[#FAF7F2] border border-[#221C16]/15 rounded-lg focus:outline-none focus:border-[#8B4513]"
+                    />
+                    <input
+                      type="tel"
+                      value={restockWhatsapp}
+                      onChange={(e) => setRestockWhatsapp(e.target.value)}
+                      placeholder="WhatsApp 10-digit mobile"
+                      aria-label="WhatsApp mobile for back-in-stock alert"
+                      className="w-full px-3 py-2 text-xs bg-[#FAF7F2] border border-[#221C16]/15 rounded-lg focus:outline-none focus:border-[#8B4513]"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={restockSubmitting}
+                    className="w-full py-2.5 px-4 bg-[#221C16] hover:bg-[#342B22] text-[#FAF7F2] text-xs font-mono font-semibold uppercase tracking-wider rounded-lg transition-colors disabled:opacity-60 flex items-center justify-center gap-2"
+                  >
+                    {restockSubmitting ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Registering Alert...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Bell className="w-3.5 h-3.5 text-[#C5A059]" />
+                        <span>Notify Me Automatically</span>
+                      </>
+                    )}
+                  </button>
+                </form>
+              )}
             </div>
           </div>
         </div>
+
+        {/* Verified Patron Reviews & Patina Photos Section */}
+        <div className="border-t border-[#221C16]/10 px-6 sm:px-8 py-6 bg-[#F4EFE6]/60 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-mono uppercase tracking-widest text-[#8B4513]">
+                  Verified Patron Chronicle
+                </span>
+                {reviews.length > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-[#C5A059]/40 text-xs font-mono font-bold text-[#16120E]">
+                    <Star className="w-3.5 h-3.5 text-[#C5A059] fill-[#C5A059]" />
+                    <span>{averageReviewRating.toFixed(1)}</span>
+                    <span className="text-[#5C4D3E] font-normal">({reviews.length})</span>
+                  </span>
+                )}
+              </div>
+              <h3 className="font-display text-xl font-bold text-[#16120E] mt-0.5">
+                Verified Reviews & Patina Photos
+              </h3>
+            </div>
+
+            {reviewEligibility?.eligible ? (
+              <button
+                type="button"
+                onClick={() => setShowReviewForm((prev) => !prev)}
+                className="px-4 py-2 bg-[#221C16] hover:bg-[#342B22] text-[#FAF7F2] text-xs font-mono font-semibold uppercase tracking-wider rounded-lg transition-colors flex items-center gap-2 self-start sm:self-auto"
+              >
+                <Camera className="w-3.5 h-3.5 text-[#C5A059]" />
+                <span>{showReviewForm ? 'Close Review Form' : 'Write a Verified Review'}</span>
+              </button>
+            ) : !authToken && onOpenAuth ? (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="px-3.5 py-2 bg-white hover:bg-[#EBE4D5]/60 text-[#221C16] border border-[#221C16]/20 text-xs font-medium rounded-lg transition-colors self-start sm:self-auto"
+              >
+                Sign in to review your delivered piece
+              </button>
+            ) : reviewEligibility?.alreadyReviewed ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-mono text-emerald-900">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                Verified Review Submitted
+              </span>
+            ) : authToken ? (
+              <span className="text-[11px] text-[#5C4D3E]">
+                Reviews unlock once your order for this piece is delivered.
+              </span>
+            ) : null}
+          </div>
+
+          {reviewFeedback && (
+            <div
+              className={`p-3 rounded-lg text-xs flex items-start gap-2 ${
+                reviewFeedback.type === 'success'
+                  ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+                  : 'bg-red-50 border border-red-200 text-red-900'
+              }`}
+            >
+              {reviewFeedback.type === 'success' && (
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+              )}
+              <span>{reviewFeedback.message}</span>
+            </div>
+          )}
+
+          {/* Eligible Patron Review Form */}
+          {showReviewForm && reviewEligibility?.eligible && (
+            <form
+              onSubmit={handleSubmitVerifiedReview}
+              className="p-5 bg-white rounded-xl border border-[#221C16]/15 shadow-xs space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[#16120E]">
+                  Verified Order {reviewEligibility.qualifyingOrder?.orderNumber}
+                  {reviewEligibility.qualifyingOrder?.colorName
+                    ? ` · ${reviewEligibility.qualifyingOrder.colorName}`
+                    : ''}
+                </span>
+                <span className="text-[11px] text-[#5C4D3E]">
+                  Published after quick atelier moderation
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[11px] font-mono uppercase tracking-wider text-[#5C4D3E] mb-1.5">
+                    Your Rating
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <button
+                        key={star}
+                        type="button"
+                        onClick={() => setReviewRating(star)}
+                        aria-label={`Rate ${star} star${star > 1 ? 's' : ''}`}
+                        className="p-1 rounded hover:bg-[#FAF7F2] transition-colors"
+                      >
+                        <Star
+                          className={`w-6 h-6 ${
+                            star <= reviewRating
+                              ? 'text-[#C5A059] fill-[#C5A059]'
+                              : 'text-[#221C16]/20'
+                          }`}
+                        />
+                      </button>
+                    ))}
+                    <span className="text-xs font-mono font-bold text-[#16120E] ml-1">
+                      {reviewRating}.0 / 5
+                    </span>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-mono uppercase tracking-wider text-[#5C4D3E] mb-1.5">
+                    Patina Milestone
+                  </label>
+                  <select
+                    value={reviewPatinaAge}
+                    onChange={(e) => setReviewPatinaAge(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-[#FAF7F2] border border-[#221C16]/15 rounded-lg focus:outline-none focus:border-[#8B4513]"
+                  >
+                    <option value="Fresh from Atelier">Fresh from Atelier</option>
+                    <option value="1–3 Months Patina">1–3 Months Patina</option>
+                    <option value="6 Months Patina">6 Months Patina</option>
+                    <option value="1+ Year Heirloom Patina">1+ Year Heirloom Patina</option>
+                    <option value="2+ Years Patina">2+ Years Patina</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#5C4D3E] mb-1">
+                  Review Headline
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  maxLength={140}
+                  value={reviewTitle}
+                  onChange={(e) => setReviewTitle(e.target.value)}
+                  placeholder="e.g. Rich amber patina after six months of daily travel"
+                  className="w-full px-3 py-2 text-xs bg-[#FAF7F2] border border-[#221C16]/15 rounded-lg focus:outline-none focus:border-[#8B4513]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#5C4D3E] mb-1">
+                  Your Experience & Craftsmanship Notes
+                </label>
+                <textarea
+                  required
+                  minLength={10}
+                  maxLength={2000}
+                  rows={3}
+                  value={reviewComment}
+                  onChange={(e) => setReviewComment(e.target.value)}
+                  placeholder="Share how the hide feels, stitching quality, brass hardware, and how the patina is developing..."
+                  className="w-full px-3 py-2 text-xs bg-[#FAF7F2] border border-[#221C16]/15 rounded-lg focus:outline-none focus:border-[#8B4513]"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-[11px] font-mono uppercase tracking-wider text-[#5C4D3E]">
+                    Patina Photos (Optional, up to 3)
+                  </label>
+                  <span className="text-[10px] font-mono text-[#5C4D3E]">
+                    {reviewPhotos.length}/3 uploaded
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {reviewPhotos.map((url, idx) => (
+                    <div
+                      key={url}
+                      className="relative w-16 h-16 rounded-lg overflow-hidden border border-[#221C16]/15 bg-[#FAF7F2]"
+                    >
+                      <img src={url} alt={`Patina ${idx + 1}`} className="w-full h-full object-cover" />
+                      <button
+                        type="button"
+                        onClick={() => setReviewPhotos((prev) => prev.filter((u) => u !== url))}
+                        aria-label="Remove patina photo"
+                        className="absolute top-0.5 right-0.5 p-0.5 bg-[#16120E]/80 text-white rounded"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                  {reviewPhotos.length < 3 && (
+                    <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-[#8B4513]/50 bg-[#FAF7F2] hover:bg-[#EFE7DA] text-xs font-medium text-[#8B4513] transition-colors">
+                      {reviewPhotoUploading ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Camera className="w-3.5 h-3.5" />
+                      )}
+                      <span>{reviewPhotoUploading ? 'Uploading...' : 'Add Patina Photo'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        multiple
+                        disabled={reviewPhotoUploading}
+                        onChange={handlePatinaPhotoUpload}
+                        className="hidden"
+                      />
+                    </label>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowReviewForm(false)}
+                  className="px-4 py-2 text-xs text-[#5C4D3E] hover:text-[#16120E]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={reviewSubmitting || reviewPhotoUploading}
+                  className="px-5 py-2 bg-[#221C16] hover:bg-[#342B22] text-[#FAF7F2] text-xs font-mono font-semibold uppercase tracking-wider rounded-lg transition-colors disabled:opacity-60 flex items-center gap-2"
+                >
+                  {reviewSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Submit Verified Review</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Published Reviews List */}
+          {reviewsLoading ? (
+            <div className="text-xs text-[#5C4D3E] py-4">Loading verified patron reviews...</div>
+          ) : reviews.length === 0 ? (
+            <div className="p-5 rounded-xl bg-white/80 border border-[#221C16]/10 text-xs text-[#5C4D3E]">
+              No published patron reviews for this piece yet. Once patrons receive their handcrafted order, their verified impressions and patina photos appear here.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {reviews.map((rev) => (
+                <div
+                  key={rev.id}
+                  className="p-4 rounded-xl bg-white border border-[#221C16]/10 shadow-xs space-y-2.5 flex flex-col justify-between"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-0.5">
+                        {[1, 2, 3, 4, 5].map((s) => (
+                          <Star
+                            key={s}
+                            className={`w-3.5 h-3.5 ${
+                              s <= rev.rating ? 'text-[#C5A059] fill-[#C5A059]' : 'text-[#221C16]/15'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-mono uppercase tracking-wider text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                        <CheckCircle2 className="w-3 h-3" />
+                        Verified Order
+                      </span>
+                    </div>
+
+                    <h4 className="font-semibold text-sm text-[#16120E]">{rev.title}</h4>
+                    <p className="text-xs text-[#4A3E31] leading-relaxed whitespace-pre-line">
+                      {rev.comment}
+                    </p>
+
+                    {Array.isArray(rev.photoUrls) && rev.photoUrls.length > 0 && (
+                      <div className="flex items-center gap-2 pt-1">
+                        {rev.photoUrls.map((photoUrl, idx) => (
+                          <button
+                            key={photoUrl}
+                            type="button"
+                            onClick={() => setLightboxPhotoUrl(photoUrl)}
+                            className="w-16 h-16 rounded-lg overflow-hidden border border-[#221C16]/15 hover:border-[#8B4513] transition-colors shrink-0"
+                            title="View patina photo"
+                          >
+                            <img
+                              src={photoUrl}
+                              alt={`Patron patina photo ${idx + 1}`}
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pt-2 border-t border-[#221C16]/10 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#5C4D3E]">
+                    <span>{rev.customerName}</span>
+                    <div className="flex items-center gap-1.5">
+                      {rev.colorName && (
+                        <span className="px-1.5 py-0.5 bg-[#FAF7F2] border border-[#221C16]/10 rounded text-[10px]">
+                          {rev.colorName}
+                        </span>
+                      )}
+                      {rev.patinaAgeLabel && (
+                        <span className="px-1.5 py-0.5 bg-[#EBE4D5]/70 rounded text-[10px] text-[#8B4513]">
+                          {rev.patinaAgeLabel}
+                        </span>
+                      )}
+                      <span>
+                        {new Date(rev.createdAt).toLocaleDateString('en-IN', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric'
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Patina Photo Lightbox */}
+        {lightboxPhotoUrl && (
+          <div
+            onClick={() => setLightboxPhotoUrl(null)}
+            className="fixed inset-0 z-[60] bg-[#16120E]/85 flex items-center justify-center p-4"
+          >
+            <div className="relative max-w-2xl max-h-[85vh]" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                onClick={() => setLightboxPhotoUrl(null)}
+                className="absolute -top-3 -right-3 p-1.5 rounded-full bg-white text-[#16120E] shadow-lg"
+                aria-label="Close patina photo preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <img
+                src={lightboxPhotoUrl}
+                alt="Patron patina photo enlarged"
+                className="max-w-full max-h-[80vh] rounded-lg border border-[#C5A059]/30 shadow-2xl object-contain"
+              />
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

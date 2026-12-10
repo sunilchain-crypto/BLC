@@ -335,7 +335,12 @@ export function generateConsolidatedOrderWorkbook(
 
     const taxableValue = matchedInv
       ? Number(matchedInv.taxableValue)
-      : Math.max(0, Number(order.subtotal || 0) - Number(order.discountAmount || 0));
+      : Math.max(
+          0,
+          Number(order.subtotal || 0) -
+            Number(order.discountAmount || 0) -
+            Number(order.loyaltyDiscountAmount || 0)
+        );
 
     const isInterState = matchedInv
       ? matchedInv.isInterState

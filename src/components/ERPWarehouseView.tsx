@@ -1,5 +1,18 @@
-import React, { Suspense, useState, useEffect } from 'react';
-import { RefreshCw, Plus, AlertCircle, CheckCircle2, X, Eye, Download, AlertTriangle, Sliders } from 'lucide-react';
+import React, { Suspense, useState, useEffect, useRef } from 'react';
+import {
+  RefreshCw,
+  Plus,
+  AlertCircle,
+  CheckCircle2,
+  X,
+  Eye,
+  Download,
+  AlertTriangle,
+  Sliders,
+  Mail,
+  Stamp,
+  Printer
+} from 'lucide-react';
 import { ProductInventory, BillOfMaterialsItem, GSTInvoice, GSTCreditNote, Order } from '../types/index.ts';
 import { downloadGstDocumentPdf } from '../lib/gstDocumentDownload.ts';
 
@@ -12,6 +25,20 @@ interface ERPWarehouseViewProps {
   onInventoryChanged?: () => void;
 }
 
+interface LowStockVariantAlert {
+  sku: string;
+  variantSku: string;
+  productName: string;
+  colorName: string;
+  colorHex: string;
+  puneStock: number;
+  mumbaiStock: number;
+  totalStock: number;
+  safetyThreshold: number;
+  parentSafetyStock: number;
+  isOut: boolean;
+}
+
 interface LowStockAlertsState {
   lowStockSkus: Array<{
     sku: string;
@@ -19,6 +46,7 @@ interface LowStockAlertsState {
     totalStock: number;
     safetyStock: number;
   }>;
+  lowStockVariants?: LowStockVariantAlert[];
   lowStockBom: Array<{
     id: string;
     materialName: string;
@@ -30,22 +58,85 @@ interface LowStockAlertsState {
   }>;
 }
 
+interface MonogramJobRow {
+  id: string;
+  orderNumber: string;
+  orderStatus: string;
+  orderDateIst: string;
+  customerName: string;
+  productName: string;
+  sku: string;
+  variantSku?: string;
+  colorName: string;
+  colorHex?: string;
+  leatherType: string;
+  monogramText: string;
+  foilStyle: 'BLIND' | 'GOLD_FOIL' | 'SILVER_FOIL';
+  foilLabel: string;
+  fontFamily: string;
+  placement: string;
+  quantity: number;
+}
+
+interface MonogramSheetPayload {
+  dateFilter: string;
+  dateLabel: string;
+  statusFilter: 'pending' | 'all';
+  statusLabel: string;
+  generatedAtIst: string;
+  jobs: MonogramJobRow[];
+  summary: {
+    totalJobs: number;
+    totalPieces: number;
+    goldFoilCount: number;
+    silverFoilCount: number;
+    blindDebossCount: number;
+  };
+}
+
 export const ERPWarehouseView: React.FC<ERPWarehouseViewProps> = ({ authToken, onInventoryChanged }) => {
-  const [activeTab, setActiveTab] = useState<'INVENTORY' | 'ORDERS' | 'INVOICES' | 'BOM'>('INVENTORY');
+  const [activeTab, setActiveTab] = useState<'INVENTORY' | 'ORDERS' | 'INVOICES' | 'BOM' | 'MONOGRAMS'>('INVENTORY');
+  const [inventoryFilter, setInventoryFilter] = useState<'ALL' | 'RESTOCK_NEEDED' | 'OUT_OF_STOCK'>('ALL');
+  const [sendingAlertEmail, setSendingAlertEmail] = useState(false);
   const [inventory, setInventory] = useState<ProductInventory[]>([]);
   const [bom, setBom] = useState<BillOfMaterialsItem[]>([]);
   const [lowStockAlerts, setLowStockAlerts] = useState<LowStockAlertsState>({
     lowStockSkus: [],
+    lowStockVariants: [],
     lowStockBom: []
   });
   const [orders, setOrders] = useState<Order[]>([]);
   const [invoices, setInvoices] = useState<GSTInvoice[]>([]);
   const [creditNotes, setCreditNotes] = useState<GSTCreditNote[]>([]);
+  const [monogramDate, setMonogramDate] = useState<string>('all');
+  const [monogramStatus, setMonogramStatus] = useState<'pending' | 'all'>('pending');
+  const [monogramSheet, setMonogramSheet] = useState<MonogramSheetPayload | null>(null);
+  const [downloadingMonogram, setDownloadingMonogram] = useState(false);
+  const [monogramPrintHtml, setMonogramPrintHtml] = useState<string | null>(null);
+  const monogramIframeRef = useRef<HTMLIFrameElement | null>(null);
   const [gstEnabled, setGstEnabled] = useState(true);
   const [supplierGstin, setSupplierGstin] = useState('27AABCB1234F1Z8');
   const [gstRatePercent, setGstRatePercent] = useState(18);
   const [erpFeedback, setErpFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [previewDocNumber, setPreviewDocNumber] = useState<string | null>(null);
+  const [gstr1Month, setGstr1Month] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const [gstr1Summary, setGstr1Summary] = useState<{
+    period: string;
+    periodLabel: string;
+    b2bCount: number;
+    b2cCount: number;
+    creditNoteCount: number;
+    netTaxable: number;
+    netCgst: number;
+    netSgst: number;
+    netIgst: number;
+    netTax: number;
+    netTotal: number;
+  } | null>(null);
+  const [downloadingGstr1Format, setDownloadingGstr1Format] = useState<'xlsx' | 'csv' | null>(null);
 
   // Stock Adjustment Modal
   const [adjustingItem, setAdjustingItem] = useState<ProductInventory | null>(null);
@@ -124,10 +215,186 @@ export const ERPWarehouseView: React.FC<ERPWarehouseViewProps> = ({ authToken, o
     }
   }, [authToken]);
 
+  useEffect(() => {
+    if (!authToken) return;
+    let cancelled = false;
+    const loadGstr1Summary = async () => {
+      try {
+        const res = await fetch(
+          `/api/admin/reports/gstr1-summary?month=${encodeURIComponent(gstr1Month)}`,
+          { headers: { Authorization: `Bearer ${authToken}` } }
+        );
+        const data = await res.json();
+        if (!cancelled && res.ok && data?.success && data.summary) {
+          setGstr1Summary(data.summary);
+        }
+      } catch (e) {
+        console.warn('GSTR-1 summary fetch error', e);
+      }
+    };
+    loadGstr1Summary();
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken, gstr1Month, invoices.length, creditNotes.length]);
+
   const showErpBanner = (type: 'success' | 'error', message: string) => {
     setErpFeedback({ type, message });
     if (type === 'success') {
       setTimeout(() => setErpFeedback(null), 4500);
+    }
+  };
+
+  const handleDownloadGstr1 = async (format: 'xlsx' | 'csv') => {
+    if (!authToken) return;
+    setDownloadingGstr1Format(format);
+    try {
+      const res = await fetch(
+        `/api/admin/reports/gstr1-export?month=${encodeURIComponent(gstr1Month)}&format=${format}`,
+        { headers: { Authorization: `Bearer ${authToken}` } }
+      );
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Failed to export GSTR-1 (${format.toUpperCase()}).`);
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get('content-disposition') || '';
+      const match = disposition.match(/filename="?([^"]+)"?/i);
+      const fallbackName =
+        format === 'xlsx'
+          ? `Bharatvarsh-GSTR1-${gstr1Month}.xlsx`
+          : `Bharatvarsh-Tally-GST-Register-${gstr1Month}.csv`;
+      const filename = match?.[1] || fallbackName;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showErpBanner(
+        'success',
+        `Downloaded ${filename} (${gstr1Month === 'all' ? 'All Periods' : gstr1Month}).`
+      );
+    } catch (e: any) {
+      showErpBanner('error', e?.message || 'GSTR-1 export failed.');
+    } finally {
+      setDownloadingGstr1Format(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!authToken) return;
+    let cancelled = false;
+    const loadMonogramQueue = async () => {
+      try {
+        const res = await fetch(
+          `/api/erp/monograms?date=${encodeURIComponent(monogramDate)}&status=${encodeURIComponent(monogramStatus)}`,
+          { headers: { Authorization: `Bearer ${authToken}` } }
+        );
+        const data = await res.json();
+        if (!cancelled && res.ok && data?.success) {
+          setMonogramSheet({
+            dateFilter: data.dateFilter,
+            dateLabel: data.dateLabel,
+            statusFilter: data.statusFilter,
+            statusLabel: data.statusLabel,
+            generatedAtIst: data.generatedAtIst,
+            jobs: Array.isArray(data.jobs) ? data.jobs : [],
+            summary: data.summary
+          });
+        }
+      } catch (e) {
+        console.warn('Monogram queue fetch error', e);
+      }
+    };
+    loadMonogramQueue();
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken, monogramDate, monogramStatus, orders.length]);
+
+  const handleSendLowStockAlertEmail = async () => {
+    if (!authToken) return;
+    setSendingAlertEmail(true);
+    try {
+      const res = await fetch('/api/erp/inventory/notify-low-stock', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`
+        }
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to dispatch low-stock alert email.');
+      }
+      if (data.sent) {
+        showErpBanner(
+          'success',
+          `Low-stock reorder alert emailed to ${(data.recipients || []).join(', ')} (${data.variantCount} variant(s), ${data.skuCount} SKU(s), ${data.bomCount} BOM material(s)).`
+        );
+      } else {
+        showErpBanner('success', data.skippedReason || 'All inventory items are above safety stock.');
+      }
+    } catch (e: any) {
+      showErpBanner('error', e?.message || 'Unable to send reorder alert email.');
+    } finally {
+      setSendingAlertEmail(false);
+    }
+  };
+
+  const handleDownloadMonogramPdf = async () => {
+    if (!authToken) return;
+    setDownloadingMonogram(true);
+    try {
+      const res = await fetch(
+        `/api/erp/monograms/production-sheet?date=${encodeURIComponent(monogramDate)}&status=${encodeURIComponent(monogramStatus)}&format=pdf`,
+        { headers: { Authorization: `Bearer ${authToken}` } }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to generate monogram PDF.');
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get('content-disposition') || '';
+      const match = disposition.match(/filename="?([^"]+)"?/i);
+      const filename = match?.[1] || `Bharatvarsh-Monogram-Sheet-${monogramDate}.pdf`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showErpBanner('success', `Downloaded ${filename} for workshop hot-stamping.`);
+    } catch (e: any) {
+      showErpBanner('error', e?.message || 'Failed to download monogram production PDF.');
+    } finally {
+      setDownloadingMonogram(false);
+    }
+  };
+
+  const handleOpenMonogramPrintPreview = async () => {
+    if (!authToken) return;
+    setDownloadingMonogram(true);
+    try {
+      const res = await fetch(
+        `/api/erp/monograms/production-sheet?date=${encodeURIComponent(monogramDate)}&status=${encodeURIComponent(monogramStatus)}&format=html`,
+        { headers: { Authorization: `Bearer ${authToken}` } }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to render printable monogram sheet.');
+      }
+      const html = await res.text();
+      setMonogramPrintHtml(html);
+    } catch (e: any) {
+      showErpBanner('error', e?.message || 'Unable to load print preview.');
+    } finally {
+      setDownloadingMonogram(false);
     }
   };
 
@@ -344,7 +611,36 @@ export const ERPWarehouseView: React.FC<ERPWarehouseViewProps> = ({ authToken, o
     }
   };
 
-  const totalAlerts = lowStockAlerts.lowStockSkus.length + lowStockAlerts.lowStockBom.length;
+  const lowStockVariants = lowStockAlerts.lowStockVariants || [];
+  const lowStockVariantSet = new Set(lowStockVariants.map((v) => v.variantSku.toUpperCase()));
+  const totalAlerts = lowStockAlerts.lowStockSkus.length + lowStockVariants.length + lowStockAlerts.lowStockBom.length;
+
+  const isInventoryRestockNeeded = (item: ProductInventory): boolean => {
+    const total = item.stockByLocation.punePrimaryHub + item.stockByLocation.mumbaiWarehouse;
+    if (total <= item.safetyStock) return true;
+    const variants = Array.isArray(item.colorVariants) ? item.colorVariants : [];
+    if (variants.length === 0) return false;
+    const perVariantThreshold = Math.max(1, Math.ceil((item.safetyStock || 5) / variants.length));
+    return variants.some((v) => {
+      const vt = Math.max(0, Number(v.puneStock) || 0) + Math.max(0, Number(v.mumbaiStock) || 0);
+      return vt <= perVariantThreshold || lowStockVariantSet.has(String(v.variantSku || '').toUpperCase());
+    });
+  };
+
+  const restockNeededCount = inventory.filter(isInventoryRestockNeeded).length;
+  const outOfStockCount = inventory.filter(
+    (item) => item.stockByLocation.punePrimaryHub + item.stockByLocation.mumbaiWarehouse <= 0
+  ).length;
+
+  const filteredInventory = inventory.filter((item) => {
+    if (inventoryFilter === 'RESTOCK_NEEDED') return isInventoryRestockNeeded(item);
+    if (inventoryFilter === 'OUT_OF_STOCK') {
+      return item.stockByLocation.punePrimaryHub + item.stockByLocation.mumbaiWarehouse <= 0;
+    }
+    return true;
+  });
+
+  const pendingMonogramCount = monogramSheet?.summary?.totalJobs ?? 0;
 
   return (
     <div className="max-w-7xl mx-auto px-6 py-8 space-y-8">
@@ -358,7 +654,7 @@ export const ERPWarehouseView: React.FC<ERPWarehouseViewProps> = ({ authToken, o
             ERP, Inventory & Warehouse Ledger
           </h1>
           <p className="text-xs text-[#5C4D3E] mt-1">
-            Multi-location stock tracking (Pune Primary Hub / Mumbai Warehouse), automated BOM consumption, GST invoicing, and logistics.
+            Multi-location stock tracking (Pune Primary Hub / Mumbai Warehouse), automated BOM consumption, GST invoicing, and atelier hot-stamping sheets.
           </p>
         </div>
 
@@ -403,23 +699,44 @@ export const ERPWarehouseView: React.FC<ERPWarehouseViewProps> = ({ authToken, o
             <AlertTriangle className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
             <div>
               <div className="font-bold">
-                Reorder Attention Required ({lowStockAlerts.lowStockSkus.length} SKU, {lowStockAlerts.lowStockBom.length} BOM Material)
+                Reorder Attention Required ({lowStockAlerts.lowStockSkus.length} SKU, {lowStockVariants.length} Colour Variant, {lowStockAlerts.lowStockBom.length} BOM Material)
               </div>
               <div className="text-[11px] text-amber-900 mt-0.5 font-mono">
                 {[
-                  ...lowStockAlerts.lowStockSkus.map((s) => `${s.sku} (${s.totalStock}/${s.safetyStock})`),
+                  ...lowStockVariants.slice(0, 6).map((v) => `${v.variantSku} (${v.totalStock}/${v.safetyThreshold})`),
+                  ...lowStockAlerts.lowStockSkus
+                    .filter((s) => !lowStockVariants.some((v) => v.sku === s.sku))
+                    .map((s) => `${s.sku} (${s.totalStock}/${s.safetyStock})`),
                   ...lowStockAlerts.lowStockBom.map((b) => `${b.materialName} (${b.inventoryOnHand}/${b.safetyStock} ${b.unit})`)
                 ].join(' · ')}
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setActiveTab(lowStockAlerts.lowStockBom.length > 0 ? 'BOM' : 'INVENTORY')}
-            className="px-3 py-1 bg-amber-900 text-white rounded text-[11px] font-semibold shrink-0 hover:bg-amber-950"
-          >
-            Inspect Low Stock
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={sendingAlertEmail}
+              onClick={handleSendLowStockAlertEmail}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-amber-800/30 bg-white text-amber-950 rounded text-[11px] font-semibold hover:bg-amber-100 disabled:opacity-50"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>{sendingAlertEmail ? 'Sending...' : 'Email Reorder Alert'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (lowStockAlerts.lowStockSkus.length > 0 || lowStockVariants.length > 0) {
+                  setActiveTab('INVENTORY');
+                  setInventoryFilter('RESTOCK_NEEDED');
+                } else {
+                  setActiveTab('BOM');
+                }
+              }}
+              className="px-3 py-1.5 bg-amber-900 text-white rounded text-[11px] font-semibold hover:bg-amber-950"
+            >
+              Filter Restock Needed
+            </button>
+          </div>
         </div>
       )}
 
@@ -457,11 +774,69 @@ export const ERPWarehouseView: React.FC<ERPWarehouseViewProps> = ({ authToken, o
         >
           Bill of Materials ({bom.length})
         </button>
+        <button
+          onClick={() => setActiveTab('MONOGRAMS')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
+            activeTab === 'MONOGRAMS' ? 'bg-[#221C16] text-[#FAF7F2]' : 'text-[#5C4D3E] hover:text-[#16120E]'
+          }`}
+        >
+          <Stamp className="w-3.5 h-3.5" />
+          <span>Monogram Production ({pendingMonogramCount})</span>
+        </button>
       </div>
 
       {/* Tab 1: INVENTORY BY LOCATION */}
       {activeTab === 'INVENTORY' && (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-4 py-3 rounded-xl border border-[#221C16]/10 shadow-sm text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setInventoryFilter('ALL')}
+                className={`px-3 py-1.5 rounded font-semibold transition-colors ${
+                  inventoryFilter === 'ALL'
+                    ? 'bg-[#221C16] text-[#FAF7F2]'
+                    : 'bg-[#FAF7F2] text-[#5C4D3E] hover:text-[#16120E]'
+                }`}
+              >
+                All Products ({inventory.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setInventoryFilter('RESTOCK_NEEDED')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold transition-colors ${
+                  inventoryFilter === 'RESTOCK_NEEDED'
+                    ? 'bg-amber-800 text-white'
+                    : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>Restock Needed ({restockNeededCount})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setInventoryFilter('OUT_OF_STOCK')}
+                className={`px-3 py-1.5 rounded font-semibold transition-colors ${
+                  inventoryFilter === 'OUT_OF_STOCK'
+                    ? 'bg-red-800 text-white'
+                    : 'bg-red-50 text-red-900 border border-red-200 hover:bg-red-100'
+                }`}
+              >
+                Out of Stock ({outOfStockCount})
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={sendingAlertEmail || totalAlerts === 0}
+              onClick={handleSendLowStockAlertEmail}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#221C16]/20 rounded font-semibold text-[#16120E] hover:bg-[#FAF7F2] disabled:opacity-40"
+            >
+              <Mail className="w-3.5 h-3.5 text-[#8B4513]" />
+              <span>{sendingAlertEmail ? 'Sending Alert...' : 'Email Store Managers'}</span>
+            </button>
+          </div>
+
           <div className="bg-white rounded-xl border border-[#221C16]/10 shadow-sm overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
@@ -476,12 +851,21 @@ export const ERPWarehouseView: React.FC<ERPWarehouseViewProps> = ({ authToken, o
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#221C16]/5 font-mono">
-                {inventory.map((item) => {
+                {filteredInventory.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="p-8 text-center font-sans text-xs text-[#5C4D3E]">
+                      {inventoryFilter === 'RESTOCK_NEEDED'
+                        ? 'All products and colour variants are comfortably above their ERP safety stock thresholds.'
+                        : 'No products match the selected stock filter.'}
+                    </td>
+                  </tr>
+                ) : filteredInventory.map((item) => {
                   const total = item.stockByLocation.punePrimaryHub + item.stockByLocation.mumbaiWarehouse;
                   const isOut = total <= 0;
                   const isLow = total > 0 && total <= item.safetyStock;
 
                   const variants = Array.isArray(item.colorVariants) ? item.colorVariants : [];
+                  const perVariantThreshold = Math.max(1, Math.ceil((item.safetyStock || 5) / Math.max(1, variants.length)));
                   return (
                     <React.Fragment key={item.id}>
                       <tr className={`hover:bg-[#FAF7F2]/60 transition-colors ${isOut ? 'bg-red-50/40' : ''}`}>
@@ -577,10 +961,17 @@ export const ERPWarehouseView: React.FC<ERPWarehouseViewProps> = ({ authToken, o
                       {variants.map((v) => {
                         const vTotal = Math.max(0, Number(v.puneStock) || 0) + Math.max(0, Number(v.mumbaiStock) || 0);
                         const vOut = vTotal <= 0;
+                        const vNeedsRestock = vTotal <= perVariantThreshold;
                         return (
                           <tr
                             key={`${item.id}_${v.variantSku}`}
-                            className={`bg-[#FAF7F2]/50 text-[11px] ${vOut ? 'text-red-900/80' : 'text-[#5C4D3E]'}`}
+                            className={`text-[11px] ${
+                              vOut
+                                ? 'bg-red-50/40 text-red-900/80'
+                                : vNeedsRestock
+                                ? 'bg-amber-50/40 text-amber-950'
+                                : 'bg-[#FAF7F2]/50 text-[#5C4D3E]'
+                            }`}
                           >
                             <td className="py-2 pl-8 pr-3.5 font-sans">
                               <div className="flex items-center gap-2">
@@ -595,6 +986,15 @@ export const ERPWarehouseView: React.FC<ERPWarehouseViewProps> = ({ authToken, o
                                     Default
                                   </span>
                                 )}
+                                {vNeedsRestock && (
+                                  <span
+                                    className={`font-mono text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded font-bold ${
+                                      vOut ? 'bg-red-100 text-red-900' : 'bg-amber-100 text-amber-900'
+                                    }`}
+                                  >
+                                    {vOut ? 'Out · Restock' : 'Restock Needed'}
+                                  </span>
+                                )}
                               </div>
                             </td>
                             <td className="py-2 px-3.5 text-center tabular-nums">{v.puneStock} pcs</td>
@@ -604,12 +1004,12 @@ export const ERPWarehouseView: React.FC<ERPWarehouseViewProps> = ({ authToken, o
                                 className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                                   vOut
                                     ? 'bg-red-100 text-red-900'
-                                    : vTotal <= 3
+                                    : vNeedsRestock
                                     ? 'bg-amber-100 text-amber-900'
                                     : 'bg-white border border-[#221C16]/10 text-[#16120E]'
                                 }`}
                               >
-                                {vTotal} pcs {vOut ? '· Out' : ''}
+                                {vTotal} pcs {vOut ? '· Out' : vNeedsRestock ? `· ≤${perVariantThreshold}` : ''}
                               </span>
                             </td>
                             <td className="py-2 px-3.5 text-center text-[#5C4D3E]/50">—</td>
@@ -792,18 +1192,18 @@ export const ERPWarehouseView: React.FC<ERPWarehouseViewProps> = ({ authToken, o
       {/* Tab 3: GST INVOICES & CREDIT NOTES */}
       {activeTab === 'INVOICES' && (
         <div className="space-y-6">
-          <div className="p-4 rounded-xl bg-white border border-[#221C16]/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h3 className="font-display text-base font-bold text-[#16120E]">
-                GST Invoicing Module Status
-              </h3>
-              <p className="text-xs text-[#5C4D3E]">
-                Statutory GSTIN: <strong className="font-mono text-[#16120E]">{supplierGstin}</strong> (Rate: {gstRatePercent}% · Pune Primary Hub)
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
+          <div className="p-4 rounded-xl bg-white border border-[#221C16]/10 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-bold text-[#16120E]">
+                  GST Invoicing &amp; Monthly GSTR-1 Filing Export
+                </h3>
+                <p className="text-xs text-[#5C4D3E]">
+                  Statutory GSTIN: <strong className="font-mono text-[#16120E]">{supplierGstin}</strong> (Rate: {gstRatePercent}% · State Code 27 – Maharashtra)
+                </p>
+              </div>
               <span
-                className={`px-3 py-1 text-xs font-mono font-bold rounded border ${
+                className={`px-3 py-1 text-xs font-mono font-bold rounded border self-start sm:self-auto ${
                   gstEnabled
                     ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
                     : 'bg-red-50 text-red-800 border-red-300'
@@ -811,6 +1211,88 @@ export const ERPWarehouseView: React.FC<ERPWarehouseViewProps> = ({ authToken, o
               >
                 {gstEnabled ? 'Active · Generation Enabled' : 'Suspended by Store Management'}
               </span>
+            </div>
+
+            {/* One-Click Monthly GSTR-1 & Tally Export Bar */}
+            <div className="p-3.5 rounded-lg bg-[#FAF7F2] border border-[#221C16]/10 space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <label className="font-semibold text-[#16120E]">Filing Period:</label>
+                  <input
+                    type="month"
+                    value={gstr1Month === 'all' ? '' : gstr1Month}
+                    onChange={(e) => {
+                      if (e.target.value) setGstr1Month(e.target.value);
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-mono bg-white border border-[#221C16]/20 rounded"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setGstr1Month('all')}
+                    className={`px-2.5 py-1.5 text-[11px] font-semibold rounded border transition-colors ${
+                      gstr1Month === 'all'
+                        ? 'bg-[#221C16] text-[#FAF7F2] border-[#221C16]'
+                        : 'bg-white text-[#5C4D3E] border-[#221C16]/20 hover:bg-[#EBE4D5]'
+                    }`}
+                  >
+                    All Periods
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={downloadingGstr1Format !== null}
+                    onClick={() => handleDownloadGstr1('xlsx')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#221C16] text-[#FAF7F2] rounded hover:bg-[#342B22] disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#C5A059]" />
+                    <span>{downloadingGstr1Format === 'xlsx' ? 'Exporting...' : 'Download GSTR-1 (.xlsx)'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingGstr1Format !== null}
+                    onClick={() => handleDownloadGstr1('csv')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white text-[#16120E] border border-[#221C16]/20 rounded hover:bg-[#EBE4D5] disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#8B4513]" />
+                    <span>{downloadingGstr1Format === 'csv' ? 'Exporting...' : 'Tally / GST Register (.csv)'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {gstr1Summary && (
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-[#221C16]/10 text-[11px] font-mono">
+                  <div className="bg-white rounded p-2 border border-[#221C16]/10">
+                    <div className="text-[10px] text-[#5C4D3E] font-sans">B2B / B2C Invoices</div>
+                    <div className="font-bold text-[#16120E] mt-0.5">
+                      {gstr1Summary.b2bCount} B2B · {gstr1Summary.b2cCount} B2C
+                    </div>
+                  </div>
+                  <div className="bg-white rounded p-2 border border-[#221C16]/10">
+                    <div className="text-[10px] text-[#5C4D3E] font-sans">Credit Notes</div>
+                    <div className="font-bold text-red-900 mt-0.5">{gstr1Summary.creditNoteCount} Issued</div>
+                  </div>
+                  <div className="bg-white rounded p-2 border border-[#221C16]/10">
+                    <div className="text-[10px] text-[#5C4D3E] font-sans">Net Taxable</div>
+                    <div className="font-bold text-[#16120E] mt-0.5">
+                      ₹{Math.round(gstr1Summary.netTaxable).toLocaleString('en-IN')}
+                    </div>
+                  </div>
+                  <div className="bg-white rounded p-2 border border-[#221C16]/10">
+                    <div className="text-[10px] text-[#5C4D3E] font-sans">CGST + SGST</div>
+                    <div className="font-bold text-[#16120E] mt-0.5">
+                      ₹{Math.round(gstr1Summary.netCgst + gstr1Summary.netSgst).toLocaleString('en-IN')}
+                    </div>
+                  </div>
+                  <div className="bg-white rounded p-2 border border-[#221C16]/10">
+                    <div className="text-[10px] text-[#5C4D3E] font-sans">Net IGST / Total Tax</div>
+                    <div className="font-bold text-[#8B4513] mt-0.5">
+                      ₹{Math.round(gstr1Summary.netIgst).toLocaleString('en-IN')} / ₹{Math.round(gstr1Summary.netTax).toLocaleString('en-IN')}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -837,11 +1319,23 @@ export const ERPWarehouseView: React.FC<ERPWarehouseViewProps> = ({ authToken, o
                   const orderRef = inv.orderNumber || linkedOrd?.orderNumber || inv.orderId;
                   const awbRef = inv.awbNumber || linkedOrd?.awbNumber;
                   const patronName = inv.customerName || linkedOrd?.customerName;
+                  const buyerGstin = inv.customerGstin || linkedOrd?.buyerGstin;
+                  const buyerCompany = inv.buyerCompanyName || linkedOrd?.buyerCompanyName;
                   return (
                   <tr key={inv.id} className="hover:bg-[#FAF7F2]/60">
-                    <td className="p-3.5 font-bold text-[#16120E]">{inv.invoiceNumber}</td>
+                    <td className="p-3.5 font-bold text-[#16120E]">
+                      <div>{inv.invoiceNumber}</div>
+                      {buyerGstin && (
+                        <div className="mt-1 inline-block px-1.5 py-0.5 text-[9.5px] font-semibold bg-[#FBF4E5] text-[#8B4513] border border-[#DFC99B] rounded">
+                          B2B · {buyerGstin}
+                        </div>
+                      )}
+                    </td>
                     <td className="p-3.5">
                       <div className="font-semibold text-[#16120E]">{orderRef}</div>
+                      {buyerCompany && (
+                        <div className="text-[10.5px] font-sans font-semibold text-[#221C16]">{buyerCompany}</div>
+                      )}
                       <div className="text-[10px] text-[#5C4D3E]">
                         {awbRef ? `AWB: ${awbRef}` : ''}
                         {patronName ? `${awbRef ? ' · ' : ''}${patronName}` : ''}
@@ -1008,6 +1502,231 @@ export const ERPWarehouseView: React.FC<ERPWarehouseViewProps> = ({ authToken, o
                 })}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 5: BESPOKE MONOGRAM PRODUCTION SHEET */}
+      {activeTab === 'MONOGRAMS' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-xl border border-[#221C16]/10 shadow-sm p-4 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <div className="text-[10px] font-mono uppercase tracking-widest text-[#8B4513]">
+                  Pune Primary Atelier · Hot-Stamping Bench Queue
+                </div>
+                <h2 className="font-display text-lg font-bold text-[#16120E]">
+                  Bespoke Monogram Production Sheet
+                </h2>
+                <p className="text-xs text-[#5C4D3E]">
+                  Export a daily batch PDF or print sheet of pending hot-stamping vectors (initials, foil type, font, placement, order ID, colour variant) for workshop artisans.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  value={monogramStatus}
+                  onChange={(e) => setMonogramStatus(e.target.value === 'all' ? 'all' : 'pending')}
+                  className="px-2.5 py-1.5 border border-[#221C16]/20 rounded bg-[#FAF7F2] font-medium text-[#16120E]"
+                >
+                  <option value="pending">Pending Workshop Queue</option>
+                  <option value="all">All Active Orders</option>
+                </select>
+
+                <input
+                  type="date"
+                  value={monogramDate === 'all' ? '' : monogramDate}
+                  onChange={(e) => setMonogramDate(e.target.value || 'all')}
+                  aria-label="Filter monogram batch date"
+                  className="px-2.5 py-1.5 border border-[#221C16]/20 rounded bg-[#FAF7F2] font-mono text-[#16120E]"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => setMonogramDate(new Date().toISOString().slice(0, 10))}
+                  className="px-2.5 py-1.5 border border-[#221C16]/20 rounded text-[11px] font-semibold text-[#5C4D3E] hover:bg-[#FAF7F2]"
+                >
+                  Today
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMonogramDate('all')}
+                  className={`px-2.5 py-1.5 rounded text-[11px] font-semibold border ${
+                    monogramDate === 'all'
+                      ? 'bg-[#221C16] text-[#FAF7F2] border-[#221C16]'
+                      : 'border-[#221C16]/20 text-[#5C4D3E] hover:bg-[#FAF7F2]'
+                  }`}
+                >
+                  All Dates
+                </button>
+
+                <button
+                  type="button"
+                  disabled={downloadingMonogram}
+                  onClick={handleDownloadMonogramPdf}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#221C16] text-[#FAF7F2] rounded font-semibold hover:bg-[#342B22] disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#C5A059]" />
+                  <span>{downloadingMonogram ? 'Preparing...' : 'Download Sheet (PDF)'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={downloadingMonogram}
+                  onClick={handleOpenMonogramPrintPreview}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#221C16]/20 bg-white text-[#16120E] rounded font-semibold hover:bg-[#FAF7F2] disabled:opacity-50"
+                >
+                  <Printer className="w-3.5 h-3.5 text-[#8B4513]" />
+                  <span>Print Preview</span>
+                </button>
+              </div>
+            </div>
+
+            {monogramSheet && (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 font-mono text-xs pt-2 border-t border-[#221C16]/10">
+                <div className="p-2.5 rounded-lg bg-[#FAF7F2] border border-[#221C16]/10">
+                  <div className="text-[10px] uppercase text-[#5C4D3E]">Hot-Stamp Jobs</div>
+                  <div className="text-base font-bold text-[#16120E]">{monogramSheet.summary.totalJobs}</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[#FAF7F2] border border-[#221C16]/10">
+                  <div className="text-[10px] uppercase text-[#5C4D3E]">Total Pieces</div>
+                  <div className="text-base font-bold text-[#16120E]">{monogramSheet.summary.totalPieces}</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200">
+                  <div className="text-[10px] uppercase text-amber-800">24K Gold Foil</div>
+                  <div className="text-base font-bold text-amber-950">{monogramSheet.summary.goldFoilCount} pcs</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                  <div className="text-[10px] uppercase text-slate-600">Silver Foil</div>
+                  <div className="text-base font-bold text-slate-900">{monogramSheet.summary.silverFoilCount} pcs</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[#F5EFE6] border border-[#221C16]/15">
+                  <div className="text-[10px] uppercase text-[#5C4D3E]">Blind Deboss</div>
+                  <div className="text-base font-bold text-[#16120E]">{monogramSheet.summary.blindDebossCount} pcs</div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white rounded-xl border border-[#221C16]/10 shadow-sm overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#FAF7F2] border-b border-[#221C16]/10 text-[11px] font-mono text-[#5C4D3E] uppercase">
+                  <th className="p-3.5">Order ID / Patron</th>
+                  <th className="p-3.5">Piece &amp; Colour Variant</th>
+                  <th className="p-3.5 text-center">Monogram Initials</th>
+                  <th className="p-3.5 text-center">Foil Type &amp; Font</th>
+                  <th className="p-3.5">Placement</th>
+                  <th className="p-3.5 text-center">Qty</th>
+                  <th className="p-3.5 text-center">Order Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#221C16]/5">
+                {!monogramSheet || monogramSheet.jobs.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="p-8 text-center text-[#5C4D3E]">
+                      No bespoke monogram hot-stamping jobs match this filter ({monogramDate === 'all' ? 'All Dates' : monogramDate} · {monogramStatus === 'pending' ? 'Pending Queue' : 'All Orders'}).
+                    </td>
+                  </tr>
+                ) : (
+                  monogramSheet.jobs.map((job) => (
+                    <tr key={job.id} className="hover:bg-[#FAF7F2]/60">
+                      <td className="p-3.5">
+                        <div className="font-mono font-bold text-[#16120E]">{job.orderNumber}</div>
+                        <div className="text-[11px] text-[#5C4D3E]">{job.customerName}</div>
+                        <div className="text-[10px] font-mono text-[#5C4D3E]/80">{job.orderDateIst}</div>
+                      </td>
+                      <td className="p-3.5">
+                        <div className="font-semibold text-[#16120E]">{job.productName}</div>
+                        <div className="flex items-center gap-1.5 text-[11px] text-[#5C4D3E] mt-0.5">
+                          {job.colorHex && (
+                            <span
+                              className="w-2.5 h-2.5 rounded-full border border-[#221C16]/30 inline-block"
+                              style={{ backgroundColor: job.colorHex }}
+                            />
+                          )}
+                          <span>{job.colorName}</span>
+                          <span className="font-mono text-[10px]">({job.variantSku || job.sku})</span>
+                        </div>
+                      </td>
+                      <td className="p-3.5 text-center">
+                        <span className="inline-block px-3 py-1 border-2 border-[#221C16] bg-[#FAF7F2] font-display text-base font-bold tracking-[0.2em] text-[#16120E] rounded">
+                          {job.monogramText}
+                        </span>
+                      </td>
+                      <td className="p-3.5 text-center">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded font-mono text-[10px] font-bold ${
+                            job.foilStyle === 'GOLD_FOIL'
+                              ? 'bg-amber-100 text-amber-900'
+                              : job.foilStyle === 'SILVER_FOIL'
+                              ? 'bg-slate-100 text-slate-800'
+                              : 'bg-[#EBE4D5] text-[#4A3728]'
+                          }`}
+                        >
+                          {job.foilLabel}
+                        </span>
+                        <div className="text-[10px] font-mono text-[#5C4D3E] mt-0.5">{job.fontFamily}</div>
+                      </td>
+                      <td className="p-3.5 text-[#16120E]">{job.placement}</td>
+                      <td className="p-3.5 text-center font-mono font-bold text-[#16120E]">{job.quantity}</td>
+                      <td className="p-3.5 text-center">
+                        <span className="px-2 py-0.5 rounded font-mono text-[10px] font-semibold bg-[#FAF7F2] border border-[#221C16]/15 text-[#16120E]">
+                          {job.orderStatus}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Printable Monogram Production Sheet Preview */}
+      {monogramPrintHtml && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#16120E]/75 backdrop-blur-sm">
+          <div className="bg-white rounded-xl border border-[#221C16]/20 w-full max-w-4xl h-[88vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-3 bg-[#221C16] text-[#FAF7F2] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs font-mono">
+                <Stamp className="w-4 h-4 text-[#C5A059]" />
+                <span>Atelier Bespoke Monogram Production Sheet Preview</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => monogramIframeRef.current?.contentWindow?.print()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#C5A059] text-[#16120E] rounded text-xs font-bold hover:bg-[#D4B06A]"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print Sheet</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadMonogramPdf}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 border border-[#FAF7F2]/30 text-[#FAF7F2] rounded text-xs font-semibold hover:bg-white/10"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Save PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMonogramPrintHtml(null)}
+                  className="p-1 text-[#FAF7F2]/75 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <iframe
+              ref={monogramIframeRef}
+              title="Bespoke Monogram Production Sheet"
+              sandbox="allow-modals allow-same-origin"
+              srcDoc={monogramPrintHtml}
+              className="w-full flex-1 bg-[#FAF7F2]"
+            />
           </div>
         </div>
       )}

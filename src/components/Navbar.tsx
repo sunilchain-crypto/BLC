@@ -1,6 +1,6 @@
 import React from 'react';
 import { BrandLogo } from './BrandLogo.tsx';
-import { ShoppingBag, ShieldCheck, User } from 'lucide-react';
+import { ShoppingBag, ShieldCheck, User, Truck } from 'lucide-react';
 import { AuthUser } from '../types/index.ts';
 
 interface NavbarProps {
@@ -10,6 +10,7 @@ interface NavbarProps {
   onOpenCart: () => void;
   currentUser: AuthUser | null;
   onOpenAuth: () => void;
+  onOpenOrderTracker?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -18,7 +19,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   cartCount,
   onOpenCart,
   currentUser,
-  onOpenAuth
+  onOpenAuth,
+  onOpenOrderTracker
 }) => {
   const isStaff = Boolean(currentUser?.isStoreManagementAuthorized);
   const role = currentUser?.role || 'PATRON';
@@ -73,6 +75,17 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             Knowledge Base
           </button>
+
+          {onOpenOrderTracker && (
+            <button
+              type="button"
+              onClick={onOpenOrderTracker}
+              className="whitespace-nowrap shrink-0 flex items-center gap-1.5 text-[#5C4D3E] hover:text-[#8B4513] transition-colors"
+            >
+              <Truck className="w-3.5 h-3.5 text-[#8B4513]" />
+              <span>Track Order</span>
+            </button>
+          )}
 
           {currentUser && (
             <button
@@ -215,6 +228,16 @@ export const Navbar: React.FC<NavbarProps> = ({
         >
           Knowledge Base
         </button>
+        {onOpenOrderTracker && (
+          <button
+            type="button"
+            onClick={onOpenOrderTracker}
+            className="whitespace-nowrap shrink-0 text-[#8B4513] font-semibold flex items-center gap-1"
+          >
+            <Truck className="w-3 h-3" />
+            <span>Track Order</span>
+          </button>
+        )}
         {currentUser && (
           <button
             onClick={() => onSelectTab('my-atelier')}

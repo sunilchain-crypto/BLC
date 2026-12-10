@@ -5,6 +5,7 @@
 
 import { db } from './db.ts';
 import { Order, OrderItem, GSTCreditNote } from '../types/index.ts';
+import { validateIndianGstin } from '../lib/indianValidation.ts';
 import { dispatchOrderConfirmationAndCareGuide } from './integrations.ts';
 
 export interface CustomQuotePayload {
@@ -13,6 +14,8 @@ export interface CustomQuotePayload {
   customerName?: string;
   customerEmail?: string;
   customerPhone?: string;
+  buyerCompanyName?: string;
+  buyerGstin?: string;
   items?: Array<{
     productId?: string;
     productName?: string;
@@ -26,6 +29,7 @@ export interface CustomQuotePayload {
     colorHex?: string;
     monogramInitials?: string;
     foilType?: 'BLIND' | 'GOLD_FOIL' | 'SILVER_FOIL';
+    warrantyOption?: string;
   }>;
   dealType?: 'WHOLESALE_BULK' | 'CUSTOM_BESPOKE' | 'VIP_CONCIERGE';
   notes?: string;
@@ -145,6 +149,9 @@ export class ERPSynchronizer {
               placement: 'Custom Specification'
             }
           : undefined,
+        warrantyOption: db.normalizeWarrantyOption(
+          item.warrantyOption || matchedProduct?.warrantyOption
+        ),
         hsnCode: matchedProduct?.hsnCode || '4202',
         gstRate,
         taxAmount: lineTax,
@@ -174,11 +181,19 @@ export class ERPSynchronizer {
 
     const customerIdFinal = resolvedCustomerId || `cust_corp_${Date.now()}`;
 
+    const rawBuyerCompanyName = String(payload.buyerCompanyName || linkedLead?.companyName || '').trim();
+    const gstinCheck = validateIndianGstin(payload.buyerGstin);
+    if (!gstinCheck.valid) {
+      throw new Error(gstinCheck.error || 'Invalid buyer GSTIN.');
+    }
+
     const newOrder = await db.createOrderAsync({
       customerId: customerIdFinal,
       customerName: resolvedName,
       customerEmail: resolvedEmail || 'corporate@bharatvarshcrafts.com',
       customerPhone: resolvedPhone,
+      ...(rawBuyerCompanyName ? { buyerCompanyName: rawBuyerCompanyName } : {}),
+      ...(gstinCheck.normalized ? { buyerGstin: gstinCheck.normalized } : {}),
       status: 'PROCESSING',
       currency: 'INR',
       subtotal,

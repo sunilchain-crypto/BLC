@@ -1,6 +1,19 @@
 import React, { useState } from 'react';
-import { Sparkles, Shield, ArrowRight, CheckCircle2, Ban, Film, Heart } from 'lucide-react';
-import { CartItem, Category, Product, ProductColorVariant } from '../types/index.ts';
+import {
+  Sparkles,
+  Shield,
+  ArrowRight,
+  CheckCircle2,
+  Ban,
+  Film,
+  Heart,
+  Search,
+  SlidersHorizontal,
+  Star,
+  Bell,
+  X
+} from 'lucide-react';
+import { CartItem, Category, Product, ProductColorVariant, ProductReviewSummary } from '../types/index.ts';
 
 interface StorefrontProps {
   categories: Category[];
@@ -11,6 +24,7 @@ interface StorefrontProps {
   bagQtyByProductId?: Record<string, number>;
   wishlistedProductIds?: Set<string> | string[];
   wishlistBusyIds?: Record<string, boolean>;
+  reviewSummaries?: Record<string, ProductReviewSummary>;
   onSelectProduct: (product: Product, initialVariantId?: string) => void;
   onQuickAdd: (item: CartItem) => void;
   onToggleWishlist?: (productId: string) => void;
@@ -69,9 +83,32 @@ export function sortCategoriesWithPriority(categories: Category[]): Category[] {
     });
 }
 
-function getCardVariantStock(v: ProductColorVariant): number {
+function isCardVariantInStock(v: ProductColorVariant): boolean {
+  if (typeof v.inStock === 'boolean') return v.inStock;
+  if (typeof v.stockCount === 'number') return v.stockCount > 0;
+  if (typeof v.puneStock === 'number' || typeof v.mumbaiStock === 'number') {
+    return (Number(v.puneStock) || 0) + (Number(v.mumbaiStock) || 0) > 0;
+  }
+  return true;
+}
+
+function getOptionalCardVariantStock(v: ProductColorVariant): number | undefined {
   if (typeof v.stockCount === 'number') return Math.max(0, v.stockCount);
-  return Math.max(0, Number(v.puneStock) || 0) + Math.max(0, Number(v.mumbaiStock) || 0);
+  if (typeof v.puneStock === 'number' || typeof v.mumbaiStock === 'number') {
+    return Math.max(0, Number(v.puneStock) || 0) + Math.max(0, Number(v.mumbaiStock) || 0);
+  }
+  return undefined;
+}
+
+type PriceRangeFilter = 'all' | 'under-5000' | '5000-10000' | '10000-20000' | 'above-20000';
+type SortOption = 'featured' | 'price-asc' | 'price-desc' | 'newest';
+
+function getEffectiveProductPrice(product: Product): number {
+  return typeof product.offerPrice === 'number' &&
+    product.offerPrice > 0 &&
+    product.offerPrice <= product.price
+    ? product.offerPrice
+    : product.price;
 }
 
 export const Storefront: React.FC<StorefrontProps> = ({
@@ -83,6 +120,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
   bagQtyByProductId = {},
   wishlistedProductIds,
   wishlistBusyIds = {},
+  reviewSummaries = {},
   onSelectProduct,
   onQuickAdd,
   onToggleWishlist
@@ -98,11 +136,17 @@ export const Storefront: React.FC<StorefrontProps> = ({
   };
 
   const [selectedProductType, setSelectedProductType] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [priceRange, setPriceRange] = useState<PriceRangeFilter>('all');
+  const [selectedColor, setSelectedColor] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<SortOption>('featured');
   const [selectedVariantByProductId, setSelectedVariantByProductId] = useState<Record<string, string>>({});
-  const wishlistSet =
-    wishlistedProductIds instanceof Set
-      ? wishlistedProductIds
-      : new Set(Array.isArray(wishlistedProductIds) ? wishlistedProductIds : []);
+  const wishlistSet = React.useMemo(() => {
+    if (wishlistedProductIds instanceof Set) return wishlistedProductIds;
+    return new Set(Array.isArray(wishlistedProductIds) ? wishlistedProductIds : []);
+  }, [wishlistedProductIds]);
+  const safeWishlistBusyIds =
+    wishlistBusyIds && typeof wishlistBusyIds === 'object' ? wishlistBusyIds : {};
 
   const sortedCategories = React.useMemo(
     () => sortCategoriesWithPriority(categories),
@@ -113,16 +157,96 @@ export const Storefront: React.FC<StorefrontProps> = ({
     c => c.id === selectedCategory || c.slug?.toLowerCase() === selectedCategory.toLowerCase()
   );
 
-  const filteredProducts = products.filter(p => {
-    if (selectedCategory !== 'all') {
-      const catMatches = currentCategoryObj
-        ? p.category === currentCategoryObj.id || p.category === currentCategoryObj.slug
-        : p.category === selectedCategory;
-      if (!catMatches) return false;
+  const availableColors = React.useMemo(() => {
+    const colorMap = new Map<string, { name: string; hex: string }>();
+    for (const p of products) {
+      const variants = Array.isArray(p.colorVariants) ? p.colorVariants : [];
+      for (const v of variants) {
+        const cleanName = String(v.colorName || '').trim();
+        if (!cleanName) continue;
+        const key = cleanName.toLowerCase();
+        if (!colorMap.has(key)) {
+          colorMap.set(key, { name: cleanName, hex: v.colorHex || '#5C4033' });
+        }
+      }
     }
-    if (selectedProductType !== 'all' && p.productType !== selectedProductType) return false;
-    return true;
-  });
+    return Array.from(colorMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [products]);
+
+  const hasActiveFilters =
+    selectedCategory !== 'all' ||
+    selectedProductType !== 'all' ||
+    searchQuery.trim().length > 0 ||
+    priceRange !== 'all' ||
+    selectedColor !== 'all' ||
+    sortBy !== 'featured';
+
+  const clearAllFilters = () => {
+    setSelectedCategory('all');
+    setSelectedProductType('all');
+    setSearchQuery('');
+    setPriceRange('all');
+    setSelectedColor('all');
+    setSortBy('featured');
+  };
+
+  const filteredProducts = React.useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    const indexMap = new Map<string, number>();
+    products.forEach((p, idx) => indexMap.set(p.id, idx));
+
+    const matched = products.filter((p) => {
+      if (selectedCategory !== 'all') {
+        const catMatches = currentCategoryObj
+          ? p.category === currentCategoryObj.id || p.category === currentCategoryObj.slug
+          : p.category === selectedCategory;
+        if (!catMatches) return false;
+      }
+      if (selectedProductType !== 'all' && p.productType !== selectedProductType) return false;
+
+      if (query) {
+        const variantColorText = (Array.isArray(p.colorVariants) ? p.colorVariants : [])
+          .map((v) => `${v.colorName || ''} ${v.variantSku || ''}`)
+          .join(' ');
+        const haystack = `${p.name} ${p.description} ${p.productType} ${p.category} ${p.sku} ${variantColorText}`.toLowerCase();
+        if (!haystack.includes(query)) return false;
+      }
+
+      if (priceRange !== 'all') {
+        const eff = getEffectiveProductPrice(p);
+        if (priceRange === 'under-5000' && eff >= 5000) return false;
+        if (priceRange === '5000-10000' && (eff < 5000 || eff > 10000)) return false;
+        if (priceRange === '10000-20000' && (eff <= 10000 || eff > 20000)) return false;
+        if (priceRange === 'above-20000' && eff <= 20000) return false;
+      }
+
+      if (selectedColor !== 'all') {
+        const variants = Array.isArray(p.colorVariants) ? p.colorVariants : [];
+        const hasColor = variants.some(
+          (v) => String(v.colorName || '').trim().toLowerCase() === selectedColor.toLowerCase()
+        );
+        if (!hasColor) return false;
+      }
+
+      return true;
+    });
+
+    if (sortBy === 'price-asc') {
+      return [...matched].sort((a, b) => getEffectiveProductPrice(a) - getEffectiveProductPrice(b));
+    }
+    if (sortBy === 'price-desc') {
+      return [...matched].sort((a, b) => getEffectiveProductPrice(b) - getEffectiveProductPrice(a));
+    }
+    if (sortBy === 'newest') {
+      return [...matched].sort((a, b) => {
+        const tsA = (a as any).createdAt ? new Date((a as any).createdAt).getTime() : 0;
+        const tsB = (b as any).createdAt ? new Date((b as any).createdAt).getTime() : 0;
+        if (tsA !== tsB) return tsB - tsA;
+        return (indexMap.get(b.id) ?? 0) - (indexMap.get(a.id) ?? 0);
+      });
+    }
+    return matched;
+  }, [products, selectedCategory, currentCategoryObj, selectedProductType, searchQuery, priceRange, selectedColor, sortBy]);
 
   const availableProductTypes = currentCategoryObj ? currentCategoryObj.productTypes : [];
 
@@ -321,26 +445,171 @@ export const Storefront: React.FC<StorefrontProps> = ({
           </div>
         )}
 
-        {/* Product Cards Grid */}
+        {/* Search, Price, Colour & Sort Toolbar */}
+        <div className="mt-6 bg-white border border-[#221C16]/10 rounded-xl p-4 shadow-sm space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+            {/* Instant Keyword Search */}
+            <div className="md:col-span-5 relative">
+              <Search className="w-4 h-4 text-[#5C4D3E] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search wallets, briefcases, saddle tan, SKU..."
+                aria-label="Search leathercraft collection"
+                className="w-full pl-10 pr-9 py-2.5 text-xs bg-[#FAF7F2] border border-[#221C16]/15 rounded-lg text-[#16120E] placeholder:text-[#5C4D3E]/70 focus:outline-none focus:border-[#8B4513]"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search query"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#5C4D3E] hover:text-[#16120E]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Price Range Filter */}
+            <div className="md:col-span-3">
+              <label className="sr-only" htmlFor="collection-price-filter">Price Range</label>
+              <select
+                id="collection-price-filter"
+                value={priceRange}
+                onChange={(e) => setPriceRange(e.target.value as PriceRangeFilter)}
+                className="w-full px-3 py-2.5 text-xs bg-[#FAF7F2] border border-[#221C16]/15 rounded-lg text-[#16120E] focus:outline-none focus:border-[#8B4513]"
+              >
+                <option value="all">All Prices</option>
+                <option value="under-5000">Under ₹5,000</option>
+                <option value="5000-10000">₹5,000 – ₹10,000</option>
+                <option value="10000-20000">₹10,000 – ₹20,000</option>
+                <option value="above-20000">Above ₹20,000</option>
+              </select>
+            </div>
+
+            {/* Sort By */}
+            <div className="md:col-span-2">
+              <label className="sr-only" htmlFor="collection-sort">Sort Collection</label>
+              <select
+                id="collection-sort"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortOption)}
+                className="w-full px-3 py-2.5 text-xs bg-[#FAF7F2] border border-[#221C16]/15 rounded-lg text-[#16120E] focus:outline-none focus:border-[#8B4513]"
+              >
+                <option value="featured">Sort: Featured</option>
+                <option value="price-asc">Price: Low to High</option>
+                <option value="price-desc">Price: High to Low</option>
+                <option value="newest">Sort: Newest</option>
+              </select>
+            </div>
+
+            {/* Count & Clear */}
+            <div className="md:col-span-2 flex items-center justify-between md:justify-end gap-2 text-[11px] font-mono text-[#5C4D3E]">
+              <span>
+                {filteredProducts.length} of {products.length}
+              </span>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="text-[#8B4513] hover:text-[#16120E] font-semibold underline"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Leather Colour Swatch Filter Bar */}
+          {availableColors.length > 0 && (
+            <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-[#221C16]/10">
+              <span className="text-[11px] font-mono uppercase tracking-wider text-[#5C4D3E] flex items-center gap-1 mr-1">
+                <SlidersHorizontal className="w-3 h-3" />
+                Leather Colour:
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedColor('all')}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors border ${
+                  selectedColor === 'all'
+                    ? 'bg-[#221C16] text-[#FAF7F2] border-[#221C16]'
+                    : 'bg-[#FAF7F2] text-[#5C4D3E] border-[#221C16]/15 hover:border-[#8B4513]'
+                }`}
+              >
+                All Colours
+              </button>
+              {availableColors.map((col) => {
+                const isSelected = selectedColor.toLowerCase() === col.name.toLowerCase();
+                return (
+                  <button
+                    key={col.name}
+                    type="button"
+                    onClick={() => setSelectedColor(isSelected ? 'all' : col.name)}
+                    className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors border flex items-center gap-1.5 ${
+                      isSelected
+                        ? 'bg-[#221C16] text-[#FAF7F2] border-[#221C16]'
+                        : 'bg-[#FAF7F2] text-[#5C4D3E] border-[#221C16]/15 hover:border-[#8B4513]'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-full border border-black/20 shrink-0"
+                      style={{ backgroundColor: col.hex }}
+                    />
+                    <span>{col.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Empty State */}
+        {filteredProducts.length === 0 ? (
+          <div className="mt-10 bg-white border border-[#221C16]/10 rounded-xl p-12 text-center space-y-3">
+            <p className="font-display text-xl font-bold text-[#16120E]">
+              No leather pieces match your current filters.
+            </p>
+            <p className="text-xs text-[#5C4D3E] max-w-md mx-auto">
+              Try adjusting your keyword search, price range, or leather colour selection to browse our full handcrafted collection.
+            </p>
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="mt-2 px-5 py-2.5 bg-[#221C16] hover:bg-[#342B22] text-[#FAF7F2] text-xs font-mono uppercase tracking-wider rounded transition-colors"
+            >
+              Reset All Filters
+            </button>
+          </div>
+        ) : (
+        /* Product Cards Grid */
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 mt-8">
           {filteredProducts.map((product) => {
             const variants = Array.isArray(product.colorVariants) ? product.colorVariants : [];
             const chosenVariantId = selectedVariantByProductId[product.id];
+            const filterMatchedVariant =
+              selectedColor !== 'all'
+                ? variants.find(
+                    (v) => String(v.colorName || '').trim().toLowerCase() === selectedColor.toLowerCase()
+                  )
+                : undefined;
             const activeVariant: ProductColorVariant | null =
               variants.length > 0
                 ? variants.find((v) => v.id === chosenVariantId) ||
+                  filterMatchedVariant ||
                   (() => {
                     const def = variants.find((v) => v.isDefault);
-                    if (def && getCardVariantStock(def) > 0) return def;
-                    return variants.find((v) => getCardVariantStock(v) > 0) || def || variants[0];
+                    if (def && isCardVariantInStock(def)) return def;
+                    return variants.find((v) => isCardVariantInStock(v)) || def || variants[0];
                   })()
                 : null;
+            const reviewSummary = reviewSummaries[product.id];
 
             const hasAnyProductStock =
               product.inStock !== false && (product.stockCount === undefined || product.stockCount > 0);
-            const activeVariantStock = activeVariant ? getCardVariantStock(activeVariant) : product.stockCount;
+            const activeVariantStock = activeVariant ? getOptionalCardVariantStock(activeVariant) : product.stockCount;
             const isAvailable = activeVariant
-              ? hasAnyProductStock && (activeVariantStock ?? 0) > 0
+              ? hasAnyProductStock && isCardVariantInStock(activeVariant)
               : hasAnyProductStock;
 
             const inBagQty =
@@ -354,9 +623,9 @@ export const Storefront: React.FC<StorefrontProps> = ({
                     .reduce((sum, it) => sum + it.quantity, 0)
                 : bagQtyByProductId[product.id] || 0;
             const isWishlisted = wishlistSet.has(product.id);
-            const isWishlistBusy = Boolean(wishlistBusyIds[product.id]);
+            const isWishlistBusy = Boolean(safeWishlistBusyIds[product.id]);
             const maxStock = typeof activeVariantStock === 'number' ? activeVariantStock : Infinity;
-            const isAtBagLimit = isAvailable && inBagQty >= maxStock;
+            const isAtBagLimit = isAvailable && Number.isFinite(maxStock) && inBagQty >= maxStock;
             const primaryImage =
               activeVariant?.images?.[0] ||
               activeVariant?.imageUrl ||
@@ -484,28 +753,37 @@ export const Storefront: React.FC<StorefrontProps> = ({
                         <span className="text-red-700 font-bold">
                           {activeVariant && hasAnyProductStock ? 'Colour Out' : 'Out of Stock'}
                         </span>
-                      ) : typeof activeVariantStock === 'number' && activeVariantStock <= 10 ? (
-                        <span className="text-amber-800 font-semibold tabular-nums">
-                          {activeVariantStock} left{inBagQty > 0 ? ` · ${inBagQty} in bag` : ''}
-                        </span>
                       ) : inBagQty > 0 ? (
                         <span className="text-[#5C4D3E] font-semibold tabular-nums">{inBagQty} in bag</span>
                       ) : null}
                     </div>
-                    <h3
-                      onClick={() => onSelectProduct(product, activeVariant?.id)}
-                      className="font-display font-bold text-lg text-[#16120E] mt-1 hover:text-[#8B4513] transition-colors cursor-pointer"
-                    >
-                      {product.name}
-                    </h3>
+                    <div className="flex items-start justify-between gap-2 mt-1">
+                      <h3
+                        onClick={() => onSelectProduct(product, activeVariant?.id)}
+                        className="font-display font-bold text-lg text-[#16120E] hover:text-[#8B4513] transition-colors cursor-pointer"
+                      >
+                        {product.name}
+                      </h3>
+                      {reviewSummary && reviewSummary.count > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectProduct(product, activeVariant?.id)}
+                          title={`${reviewSummary.averageRating} out of 5 from ${reviewSummary.count} verified patron review(s)`}
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FAF7F2] border border-[#C5A059]/35 text-[11px] font-mono font-bold text-[#16120E]"
+                        >
+                          <Star className="w-3 h-3 text-[#C5A059] fill-[#C5A059]" />
+                          <span>{reviewSummary.averageRating.toFixed(1)}</span>
+                          <span className="text-[#5C4D3E] font-normal">({reviewSummary.count})</span>
+                        </button>
+                      )}
+                    </div>
 
                     {variants.length > 0 && activeVariant && (
                       <div className="mt-2.5 flex items-center gap-2 flex-wrap">
                         <div className="flex items-center gap-1.5">
                           {variants.map((variant) => {
-                            const vStock = getCardVariantStock(variant);
                             const isSelected = variant.id === activeVariant.id;
-                            const isVarOut = !hasAnyProductStock || vStock <= 0;
+                            const isVarOut = !hasAnyProductStock || !isCardVariantInStock(variant);
                             return (
                               <button
                                 key={variant.id}
@@ -519,7 +797,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
                                 }}
                                 aria-label={`Select colour ${variant.colorName}`}
                                 aria-pressed={isSelected}
-                                title={`${variant.colorName}${isVarOut ? ' (Out of Stock)' : ` (${vStock} left)`}`}
+                                title={`${variant.colorName}${isVarOut ? ' (Out of Stock)' : ''}`}
                                 className={`relative w-5 h-5 rounded-full border transition-all ${
                                   isSelected
                                     ? 'border-[#16120E] ring-2 ring-[#8B4513] ring-offset-1 scale-105'
@@ -571,7 +849,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
                       <button
                         type="button"
                         disabled={isAtBagLimit}
-                        title={isAtBagLimit ? `Maximum stock (${maxStock}) already in bag` : 'Add to bag'}
+                        title={isAtBagLimit ? 'Maximum quantity already in bag' : 'Add to bag'}
                         onClick={() =>
                           onQuickAdd({
                             productId: product.id,
@@ -603,10 +881,11 @@ export const Storefront: React.FC<StorefrontProps> = ({
                   ) : (
                     <button
                       type="button"
-                      disabled
-                      className="px-3.5 py-1.5 text-xs font-mono font-semibold uppercase tracking-wider text-red-800 bg-red-50 border border-red-200 rounded cursor-not-allowed"
+                      onClick={() => onSelectProduct(product, activeVariant?.id)}
+                      className="px-3.5 py-1.5 text-xs font-mono font-semibold uppercase tracking-wider text-[#8B4513] bg-[#FAF7F2] hover:bg-[#EFE7DA] border border-[#8B4513]/30 rounded transition-colors flex items-center gap-1.5"
                     >
-                      {activeVariant && hasAnyProductStock ? 'Colour Out' : 'Out of Stock'}
+                      <Bell className="w-3.5 h-3.5" />
+                      <span>Notify Me</span>
                     </button>
                   )}
                 </div>
@@ -614,6 +893,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
             );
           })}
         </div>
+        )}
       </section>
 
       {/* 4. Brand Craftsmanship & Leather Ethics Commitment */}

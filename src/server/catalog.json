@@ -63,16 +63,18 @@
         "Hand-burnished with natural beeswax and gum tragacanth",
         "Solid brass teardrop buckle hardware with 2-year warranty"
       ],
-      "images": [
-        "/assets/images/product_men_belt_wallet_1794461808951.jpg",
-        "/assets/images/hero_leathercraft_workshop_1794461808596.jpg"
-      ],
       "hsnCode": "4203",
       "solutionEngine": "EVERYDAY_CARRY",
       "inStock": true,
       "allowCustomization": true,
       "allowBioCactus": true,
       "careKitIncluded": true,
+      "warrantyOption": "2-Year Solid Brass Hardware Warranty",
+      "images": [
+        "/assets/images/product_men_belt_wallet_1794461808951.jpg",
+        "/assets/images/hero_leathercraft_workshop_1794461808596.jpg"
+      ],
+      "image": "/assets/images/product_men_belt_wallet_1794461808951.jpg",
       "seo": {
         "ogTitle": "The Rajputana Bridle Belt — Full-Grain Brass Buckle",
         "ogDescription": "Hand-burnished 4mm Kanpur harness leather belt with sand-cast solid antique brass buckle and custom monogram debossing.",
@@ -88,8 +90,8 @@
           "images": [
             "/assets/images/product_men_belt_wallet_1794461808951.jpg"
           ],
-          "puneStock": 11,
-          "mumbaiStock": 28,
+          "puneStock": 5,
+          "mumbaiStock": 0,
           "isDefault": true
         },
         {
@@ -104,8 +106,7 @@
           "puneStock": 10,
           "mumbaiStock": 20
         }
-      ],
-      "image": "/assets/images/product_men_belt_wallet_1794461808951.jpg"
+      ]
     },
     {
       "id": "prod-m-wal-01",
@@ -122,16 +123,18 @@
         "Bonded nylon saddle stitching for fray-proof seams",
         "Complimentary hot-stamping personalization in 24k gold foil"
       ],
-      "images": [
-        "/assets/images/product_men_belt_wallet_1794461808951.jpg",
-        "/assets/images/custom_debossing_monogram_1794461810572.jpg"
-      ],
       "hsnCode": "4202",
       "solutionEngine": "EVERYDAY_CARRY",
       "inStock": true,
       "allowCustomization": true,
       "allowBioCactus": true,
       "careKitIncluded": true,
+      "warrantyOption": "2-Year Solid Brass Hardware Warranty",
+      "images": [
+        "/assets/images/product_men_belt_wallet_1794461808951.jpg",
+        "/assets/images/custom_debossing_monogram_1794461810572.jpg"
+      ],
+      "image": "/assets/images/product_men_belt_wallet_1794461808951.jpg",
       "seo": {
         "ogTitle": "The Bifold Heirloom Folio — Personalized Leather Wallet",
         "ogDescription": "Saddle-stitched 6-card vegetable-tanned steerhide bifold wallet with complimentary 24k gold foil or blind monogram debossing.",
@@ -163,8 +166,7 @@
           "puneStock": 12,
           "mumbaiStock": 25
         }
-      ],
-      "image": "/assets/images/product_men_belt_wallet_1794461808951.jpg"
+      ]
     },
     {
       "id": "prod-w-purse-01",
@@ -181,16 +183,18 @@
         "Protective brass base feet to elevate leather off surfaces",
         "Includes organic balm conditioning care kit"
       ],
-      "images": [
-        "/assets/images/product_women_purse_bag_1794461810441.jpg",
-        "/assets/images/hero_leathercraft_workshop_1794461808596.jpg"
-      ],
       "hsnCode": "4202",
       "solutionEngine": "LIFETIME_HEIRLOOM_CARE",
       "inStock": true,
       "allowCustomization": true,
       "allowBioCactus": true,
       "careKitIncluded": true,
+      "warrantyOption": "2-Year Solid Brass Hardware Warranty",
+      "images": [
+        "/assets/images/product_women_purse_bag_1794461810441.jpg",
+        "/assets/images/hero_leathercraft_workshop_1794461808596.jpg"
+      ],
+      "image": "/assets/images/product_women_purse_bag_1794461810441.jpg",
       "seo": {
         "ogTitle": "The Meera Structured Flap Purse — Full-Grain Handbag",
         "ogDescription": "Architectural saddle-cognac leather flap purse with custom solid brass lock, detachable sling, and complimentary care balm kit.",
@@ -222,8 +226,7 @@
           "puneStock": 3,
           "mumbaiStock": 5
         }
-      ],
-      "image": "/assets/images/product_women_purse_bag_1794461810441.jpg"
+      ]
     },
     {
       "id": "prod-w-wal-01",
@@ -240,16 +243,18 @@
         "Calfskin interior lining",
         "Custom gold or blind deboss personalization available"
       ],
-      "images": [
-        "/assets/images/product_women_purse_bag_1794461810441.jpg",
-        "/assets/images/custom_debossing_monogram_1794461810572.jpg"
-      ],
       "hsnCode": "4202",
       "solutionEngine": "EVERYDAY_CARRY",
       "inStock": true,
       "allowCustomization": true,
       "allowBioCactus": true,
       "careKitIncluded": true,
+      "warrantyOption": "2-Year Solid Brass Hardware Warranty",
+      "images": [
+        "/assets/images/product_women_purse_bag_1794461810441.jpg",
+        "/assets/images/custom_debossing_monogram_1794461810572.jpg"
+      ],
+      "image": "/assets/images/product_women_purse_bag_1794461810441.jpg",
       "seo": {
         "ogTitle": "The Devika Zip-Around Continental Leather Wallet",
         "ogDescription": "12-card RFID-shielded leather continental wallet crafted with Swiss RiRi solid brass zipper and personalized hot-stamp monogramming.",
@@ -281,8 +286,7 @@
           "puneStock": 6,
           "mumbaiStock": 8
         }
-      ],
-      "image": "/assets/images/product_women_purse_bag_1794461810441.jpg"
+      ]
     },
     {
       "id": "prod-w-blt-01",
@@ -298,21 +302,22 @@
         "Solid brass round buckle in satin gold finish",
         "Vegetable-tanned calfskin with supple temper"
       ],
-      "images": [
-        "/assets/images/product_men_belt_wallet_1794461808951.jpg"
-      ],
       "hsnCode": "4203",
       "solutionEngine": "EVERYDAY_CARRY",
       "inStock": true,
       "allowCustomization": true,
       "allowBioCactus": true,
       "careKitIncluded": false,
+      "warrantyOption": "2-Year Solid Brass Hardware Warranty",
+      "images": [
+        "/assets/images/product_men_belt_wallet_1794461808951.jpg"
+      ],
+      "image": "/assets/images/product_men_belt_wallet_1794461808951.jpg",
       "seo": {
         "ogTitle": "The Padmavati Cinch Belt — Sculpted Brass Waist Belt",
         "ogDescription": "30mm curved vegetable-tanned leather waist belt with satin-gold sculptural brass buckle and hand-creased feathered edges.",
         "keywords": "Padmavati cinch belt, women leather waist belt, brass buckle leather belt, vegetable-tanned calfskin belt"
-      },
-      "image": "/assets/images/product_men_belt_wallet_1794461808951.jpg"
+      }
     },
     {
       "id": "prod-t-bpk-01",
@@ -329,16 +334,18 @@
         "Solid brass rivet reinforcement at all stress points",
         "Complimentary 2-year hardware warranty registration included"
       ],
-      "images": [
-        "/assets/images/product_travel_backpack_folio_1794461810700.jpg",
-        "/assets/images/hero_leathercraft_workshop_1794461808596.jpg"
-      ],
       "hsnCode": "4202",
       "solutionEngine": "TRANSIT_FOLIOS",
       "inStock": true,
       "allowCustomization": true,
       "allowBioCactus": true,
       "careKitIncluded": true,
+      "warrantyOption": "2-Year Solid Brass Hardware Warranty",
+      "images": [
+        "/assets/images/product_travel_backpack_folio_1794461810700.jpg",
+        "/assets/images/hero_leathercraft_workshop_1794461808596.jpg"
+      ],
+      "image": "/assets/images/product_travel_backpack_folio_1794461810700.jpg",
       "seo": {
         "ogTitle": "The Himalayan Transit Rucksack — Waxed Leather Pack",
         "ogDescription": "Water-resistant wax-tempered leather travel rucksack with 16-inch laptop armor, brass storm flaps, and luggage trolley sleeve.",
@@ -370,8 +377,7 @@
           "puneStock": 2,
           "mumbaiStock": 3
         }
-      ],
-      "image": "/assets/images/product_travel_backpack_folio_1794461810700.jpg"
+      ]
     },
     {
       "id": "prod-t-brf-01",
@@ -388,16 +394,18 @@
         "Detachable full-leather shoulder strap with ergonomic pad",
         "Eligible for lifetime complimentary leather reconditioning"
       ],
+      "hsnCode": "4202",
+      "solutionEngine": "TRANSIT_FOLIOS",
+      "inStock": true,
+      "allowCustomization": false,
+      "allowBioCactus": false,
+      "careKitIncluded": false,
+      "warrantyOption": "No Warranty",
       "images": [
         "/assets/images/product_travel_backpack_folio_1794461810700.jpg",
         "/assets/images/custom_debossing_monogram_1794461810572.jpg"
       ],
-      "hsnCode": "4202",
-      "solutionEngine": "TRANSIT_FOLIOS",
-      "inStock": true,
-      "allowCustomization": true,
-      "allowBioCactus": true,
-      "careKitIncluded": true,
+      "image": "/assets/images/product_travel_backpack_folio_1794461810700.jpg",
       "seo": {
         "ogTitle": "The Viceroy Diplomat Briefcase — Triple-Gusset Leather",
         "ogDescription": "Triple-bellows heritage leather diplomat briefcase with German brass push-locks, tablet sleeves, and lifetime reconditioning.",
@@ -413,7 +421,7 @@
           "images": [
             "/assets/images/product_travel_backpack_folio_1794461810700.jpg"
           ],
-          "puneStock": 3,
+          "puneStock": 1,
           "mumbaiStock": 4,
           "isDefault": true
         },
@@ -429,8 +437,7 @@
           "puneStock": 1,
           "mumbaiStock": 2
         }
-      ],
-      "image": "/assets/images/product_travel_backpack_folio_1794461810700.jpg"
+      ]
     }
   ]
 }

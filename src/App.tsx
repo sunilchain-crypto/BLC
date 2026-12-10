@@ -6,7 +6,7 @@ import { Storefront } from './components/Storefront.tsx';
 import type { LegalPolicyTab } from './components/LegalPoliciesModal.tsx';
 import { ChunkLoadErrorBoundary, WorkspaceSuspenseFallback } from './components/ChunkLoadBoundary.tsx';
 import type { AdminTabId } from './components/AdminWorkspace.tsx';
-import { CartItem, AuthUser, EnrichedWishlistItem } from './types/index.ts';
+import { CartItem, AuthUser, EnrichedWishlistItem, ProductReviewSummary } from './types/index.ts';
 import { applyDocumentSeo, buildSeoHeadPayload } from './lib/seo.ts';
 
 // Deferred interactive views, modals & drawers — never downloaded during initial storefront paint
@@ -30,6 +30,9 @@ const CartDrawer = React.lazy(() =>
 );
 const PatronAuthModal = React.lazy(() =>
   import('./components/PatronAuthModal.tsx').then((m) => ({ default: m.PatronAuthModal }))
+);
+const OrderTrackingModal = React.lazy(() =>
+  import('./components/OrderTrackingModal.tsx').then((m) => ({ default: m.OrderTrackingModal }))
 );
 
 // On-demand loader for Firebase Auth + App Check so anonymous storefront browsing pays zero Firebase bundle cost
@@ -56,6 +59,8 @@ const ADMIN_TABS = new Set<AdminTabId>([
 
 export default function App() {
   const [currentTab, setCurrentTab] = useState<string>('storefront');
+  const [isOrderTrackerOpen, setIsOrderTrackerOpen] = useState<boolean>(false);
+  const [reviewSummaries, setReviewSummaries] = useState<Record<string, ProductReviewSummary>>({});
   const [catalog, setCatalog] = useState<{ categories: any[]; products: any[] }>({
     categories: [],
     products: []
@@ -191,9 +196,9 @@ export default function App() {
           headers: { Authorization: `Bearer ${authToken}` }
         });
         if (!res.ok) return;
-        const data = await res.json();
-        if (!cancelled && data.success && Array.isArray(data.wishlist)) {
-          setWishlistItems(data.wishlist);
+        const data = await res.json().catch(() => null);
+        if (!cancelled && data?.success) {
+          setWishlistItems(Array.isArray(data.wishlist) ? data.wishlist : []);
         }
       } catch {
         // non-fatal background sync error
@@ -229,21 +234,42 @@ export default function App() {
   const catalogFetchInFlightRef = useRef<Promise<{ categories: any[]; products: any[] } | null> | null>(null);
 
   const fetchCatalog = async (
-    options?: { includeConfig?: boolean; bypassCache?: boolean }
+    options?: { includeConfig?: boolean; bypassCache?: boolean; tokenOverride?: string }
   ): Promise<{ categories: any[]; products: any[] } | null> => {
     if (catalogFetchInFlightRef.current && !options?.bypassCache) {
       return catalogFetchInFlightRef.current;
     }
 
     const shouldFetchConfig = Boolean(options?.includeConfig) || !configLoadedRef.current;
-    const fetchInit: RequestInit | undefined = options?.bypassCache ? { cache: 'no-cache' } : undefined;
+    const staffBearer =
+      options?.tokenOverride !== undefined
+        ? options.tokenOverride
+        : currentUserRef.current?.isStoreManagementAuthorized
+        ? authTokenRef.current
+        : '';
+    const catFetchInit: RequestInit | undefined =
+      options?.bypassCache || staffBearer
+        ? {
+            ...(options?.bypassCache ? { cache: 'no-cache' as const } : {}),
+            ...(staffBearer ? { headers: { Authorization: `Bearer ${staffBearer}` } } : {})
+          }
+        : undefined;
+    const cfgFetchInit: RequestInit | undefined = options?.bypassCache ? { cache: 'no-cache' } : undefined;
 
     const requestPromise = (async () => {
       try {
-        const catPromise = fetch('/api/catalog', fetchInit);
-        const cfgPromise = shouldFetchConfig ? fetch('/api/storefront/config', fetchInit) : null;
+        const catPromise = fetch('/api/catalog', catFetchInit);
+        const cfgPromise = shouldFetchConfig ? fetch('/api/storefront/config', cfgFetchInit) : null;
+        const revPromise = fetch('/api/reviews', cfgFetchInit).catch(() => null);
 
-        const [catRes, cfgRes] = await Promise.all([catPromise, cfgPromise]);
+        const [catRes, cfgRes, revRes] = await Promise.all([catPromise, cfgPromise, revPromise]);
+
+        if (revRes && revRes.ok) {
+          const revData = await revRes.json().catch(() => null);
+          if (revData?.success && revData.summaries && typeof revData.summaries === 'object') {
+            setReviewSummaries(revData.summaries);
+          }
+        }
 
         if (cfgRes) {
           const cfgData = await cfgRes.json().catch(() => null);
@@ -318,14 +344,16 @@ export default function App() {
                   (item.variantId && v.id === item.variantId)
               ) || variants.find((v: any) => v.isDefault) || variants[0];
 
-              if (prod && prod.inStock === false) {
+              if (prod && (prod.inStock === false || (matchedVar && matchedVar.inStock === false))) {
                 adjustedForStock = true;
                 continue;
               }
               const varMax = matchedVar
                 ? typeof matchedVar.stockCount === 'number'
                   ? matchedVar.stockCount
-                  : (Number(matchedVar.puneStock) || 0) + (Number(matchedVar.mumbaiStock) || 0)
+                  : typeof matchedVar.puneStock === 'number' || typeof matchedVar.mumbaiStock === 'number'
+                  ? (Number(matchedVar.puneStock) || 0) + (Number(matchedVar.mumbaiStock) || 0)
+                  : undefined
                 : undefined;
               const maxStock =
                 typeof varMax === 'number'
@@ -373,7 +401,7 @@ export default function App() {
               showNotice(
                 adjustedForStock ? 'warning' : 'success',
                 adjustedForStock
-                  ? 'Resumed your saved Atelier Bag (quantities adjusted to live warehouse stock).'
+                  ? 'Resumed your saved Atelier Bag (unavailable pieces were removed).'
                   : 'Resumed your saved Atelier Bag.'
               );
             } else {
@@ -545,6 +573,9 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
+    if (user.isStoreManagementAuthorized) {
+      fetchCatalog({ bypassCache: true, tokenOverride: token });
+    }
   };
 
   const handleLogout = (
@@ -588,6 +619,9 @@ export default function App() {
       localStorage.removeItem('bvl_token');
     } catch {
       // ignore storage errors
+    }
+    if (wasStaff) {
+      fetchCatalog({ bypassCache: true, tokenOverride: '' });
     }
 
     if (reason === 'idle') {
@@ -810,12 +844,18 @@ export default function App() {
     return acc;
   }, {});
 
-  const wishlistedProductIds = React.useMemo(
-    () => new Set(wishlistItems.map((item) => item.productId)),
+  const safeWishlistItems = React.useMemo(
+    () => (Array.isArray(wishlistItems) ? wishlistItems : []),
     [wishlistItems]
   );
 
+  const wishlistedProductIds = React.useMemo(
+    () => new Set(safeWishlistItems.map((item) => item?.productId).filter(Boolean) as string[]),
+    [safeWishlistItems]
+  );
+
   const handleToggleWishlist = async (productId: string) => {
+    if (!productId) return;
     if (!isSignedIn || !authToken) {
       showNotice('info', 'Please sign in to save favorite leather pieces to your Atelier Wishlist.');
       setIsAuthOpen(true);
@@ -823,8 +863,48 @@ export default function App() {
     }
     if (wishlistBusyIds[productId]) return;
 
-    const alreadySaved = wishlistItems.some((item) => item.productId === productId);
-    setWishlistBusyIds((prev) => ({ ...prev, [productId]: true }));
+    const previousSnapshot = Array.isArray(wishlistItems) ? wishlistItems : [];
+    const alreadySaved = previousSnapshot.some((item) => item?.productId === productId);
+    const matchedProd = (Array.isArray(catalog?.products) ? catalog.products : []).find(
+      (p: any) => p.id === productId || p.sku === productId
+    );
+
+    // Optimistic immutable state update (defensive against undefined/non-array state, never calling .unshift)
+    setWishlistItems((prev) => {
+      const list = Array.isArray(prev) ? prev : [];
+      if (alreadySaved) {
+        return list.filter((item) => item?.productId !== productId);
+      }
+      if (list.some((item) => item?.productId === productId)) {
+        return list;
+      }
+      const price = Number(matchedProd?.price ?? 0);
+      const offerPrice =
+        typeof matchedProd?.offerPrice === 'number' &&
+        matchedProd.offerPrice > 0 &&
+        matchedProd.offerPrice <= price
+          ? matchedProd.offerPrice
+          : undefined;
+      const optimisticEntry: EnrichedWishlistItem = {
+        productId,
+        sku: matchedProd?.sku || productId,
+        productName: matchedProd?.name || 'Leather Piece',
+        addedAt: new Date().toISOString(),
+        category: matchedProd?.category,
+        productType: matchedProd?.productType,
+        price,
+        ...(offerPrice !== undefined ? { offerPrice } : {}),
+        effectivePrice: offerPrice ?? price,
+        currency: matchedProd?.currency || 'INR',
+        imageUrl: matchedProd?.imageUrl || '',
+        inStock: Boolean(matchedProd?.inStock ?? true),
+        allowCustomization: Boolean(matchedProd?.allowCustomization),
+        isCatalogAvailable: Boolean(matchedProd)
+      };
+      return [optimisticEntry, ...list];
+    });
+
+    setWishlistBusyIds((prev) => ({ ...(prev || {}), [productId]: true }));
     try {
       const res = await fetch(
         alreadySaved
@@ -841,6 +921,7 @@ export default function App() {
       );
 
       if (res.status === 401) {
+        setWishlistItems(previousSnapshot);
         showNotice('info', 'Your session expired. Please sign in to update your Atelier Wishlist.');
         setIsAuthOpen(true);
         return;
@@ -848,13 +929,13 @@ export default function App() {
 
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        showNotice('error', data?.error || 'Could not update your wishlist.');
+        setWishlistItems(previousSnapshot);
+        const fallbackMsg = `Could not update your wishlist (HTTP ${res.status}).`;
+        showNotice('error', (typeof data?.error === 'string' && data.error.trim()) ? data.error : fallbackMsg);
         return;
       }
 
-      if (Array.isArray(data.wishlist)) {
-        setWishlistItems(data.wishlist);
-      }
+      setWishlistItems(Array.isArray(data.wishlist) ? data.wishlist : []);
       showNotice(
         'success',
         alreadySaved
@@ -862,15 +943,24 @@ export default function App() {
           : 'Saved piece to your Atelier Wishlist.'
       );
     } catch {
-      showNotice('error', 'Network error updating your Atelier Wishlist.');
+      setWishlistItems(previousSnapshot);
+      showNotice('error', 'Network error updating your Atelier Wishlist. Please try again.');
     } finally {
-      setWishlistBusyIds((prev) => ({ ...prev, [productId]: false }));
+      setWishlistBusyIds((prev) => ({ ...(prev || {}), [productId]: false }));
     }
   };
 
   const handleAddToCart = (newItem: CartItem) => {
     const liveProd = catalog.products.find((p: any) => p.id === newItem.productId || p.sku === newItem.sku);
     const variants = Array.isArray(liveProd?.colorVariants) ? liveProd.colorVariants : [];
+    const isVarAvailable = (v: any): boolean => {
+      if (typeof v.inStock === 'boolean') return v.inStock;
+      if (typeof v.stockCount === 'number') return v.stockCount > 0;
+      if (typeof v.puneStock === 'number' || typeof v.mumbaiStock === 'number') {
+        return (Number(v.puneStock) || 0) + (Number(v.mumbaiStock) || 0) > 0;
+      }
+      return true;
+    };
     const matchedVar =
       variants.length > 0
         ? variants.find(
@@ -878,8 +968,8 @@ export default function App() {
               (newItem.variantSku && v.variantSku === newItem.variantSku) ||
               (newItem.variantId && v.id === newItem.variantId)
           ) ||
-          variants.find((v: any) => v.isDefault && ((v.puneStock || 0) + (v.mumbaiStock || 0) > 0)) ||
-          variants.find((v: any) => (v.puneStock || 0) + (v.mumbaiStock || 0) > 0) ||
+          variants.find((v: any) => v.isDefault && isVarAvailable(v)) ||
+          variants.find((v: any) => isVarAvailable(v)) ||
           variants.find((v: any) => v.isDefault) ||
           variants[0]
         : null;
@@ -898,7 +988,9 @@ export default function App() {
     const varStock = matchedVar
       ? typeof matchedVar.stockCount === 'number'
         ? matchedVar.stockCount
-        : (Number(matchedVar.puneStock) || 0) + (Number(matchedVar.mumbaiStock) || 0)
+        : typeof matchedVar.puneStock === 'number' || typeof matchedVar.mumbaiStock === 'number'
+        ? (Number(matchedVar.puneStock) || 0) + (Number(matchedVar.mumbaiStock) || 0)
+        : undefined
       : undefined;
     const itemLabel = effectiveItem.colorName
       ? `${effectiveItem.productName} (${effectiveItem.colorName})`
@@ -907,6 +999,7 @@ export default function App() {
     if (
       liveProd &&
       (liveProd.inStock === false ||
+        (matchedVar && !isVarAvailable(matchedVar)) ||
         (typeof varStock === 'number'
           ? varStock <= 0
           : typeof liveProd.stockCount === 'number' && liveProd.stockCount <= 0))
@@ -933,15 +1026,15 @@ export default function App() {
     const remaining = Math.max(0, maxStock - currentInBag);
 
     if (remaining <= 0) {
-      showNotice('warning', `Maximum available stock (${maxStock}) for ${itemLabel} is already in your bag.`);
+      showNotice('warning', `Maximum available quantity for ${itemLabel} is already in your bag.`);
       return;
     }
 
     const qtyToAdd = Math.min(effectiveItem.quantity, remaining);
     if (qtyToAdd < effectiveItem.quantity) {
-      showNotice('warning', `Added ${qtyToAdd} unit(s) of ${itemLabel} — reached warehouse limit (${maxStock}).`);
+      showNotice('warning', `Added ${qtyToAdd} unit(s) of ${itemLabel} — reached maximum available quantity.`);
     } else if (Number.isFinite(maxStock) && currentInBag + qtyToAdd >= maxStock) {
-      showNotice('info', `Added last available unit (${maxStock}/${maxStock} in bag) for ${itemLabel}.`);
+      showNotice('info', `Added maximum available quantity for ${itemLabel} to your bag.`);
     }
 
     setCartItems((prev) => {
@@ -980,7 +1073,9 @@ export default function App() {
     const varStock = matchedVar
       ? typeof matchedVar.stockCount === 'number'
         ? matchedVar.stockCount
-        : (Number(matchedVar.puneStock) || 0) + (Number(matchedVar.mumbaiStock) || 0)
+        : typeof matchedVar.puneStock === 'number' || typeof matchedVar.mumbaiStock === 'number'
+        ? (Number(matchedVar.puneStock) || 0) + (Number(matchedVar.mumbaiStock) || 0)
+        : undefined
       : undefined;
     const maxStock =
       typeof varStock === 'number'
@@ -1000,7 +1095,7 @@ export default function App() {
       const label = targetItem.colorName
         ? `${targetItem.productName} (${targetItem.colorName})`
         : targetItem.productName;
-      showNotice('warning', `Only ${maxStock} unit(s) of ${label} available in warehouse stock.`);
+      showNotice('warning', `Requested quantity exceeds currently available pieces for ${label}.`);
     }
 
     setCartItems((prev) => {
@@ -1069,6 +1164,7 @@ export default function App() {
         onOpenCart={() => setIsCartOpen(true)}
         currentUser={currentUser}
         onOpenAuth={() => setIsAuthOpen(true)}
+        onOpenOrderTracker={() => setIsOrderTrackerOpen(true)}
       />
 
       {/* Main View Router */}
@@ -1083,6 +1179,7 @@ export default function App() {
             bagQtyByProductId={bagQtyByProductId}
             wishlistedProductIds={wishlistedProductIds}
             wishlistBusyIds={wishlistBusyIds}
+            reviewSummaries={reviewSummaries}
             onSelectProduct={(prod, varId) => {
               setSelectedProduct(prod);
               setSelectedProductVariantId(varId);
@@ -1217,8 +1314,11 @@ export default function App() {
               <button type="button" onClick={() => handleSelectTab('knowledge-base')} className="hover:text-[#C5A059] transition-colors">
                 Leather Knowledge Base
               </button>
+              <button type="button" onClick={() => setIsOrderTrackerOpen(true)} className="hover:text-[#C5A059] transition-colors">
+                Track Your Order (Guest Lookup)
+              </button>
               <button type="button" onClick={() => handleSelectTab('my-atelier')} className="hover:text-[#C5A059] transition-colors">
-                My Atelier &amp; Order Tracking
+                My Atelier &amp; Warranties
               </button>
             </div>
           </div>
@@ -1279,6 +1379,25 @@ export default function App() {
               onAddToCart={handleAddToCart}
               customerId={currentUser?.uid}
               authToken={authToken}
+              userEmail={currentUser?.email}
+              onOpenAuth={() => {
+                setSelectedProduct(null);
+                setIsAuthOpen(true);
+              }}
+              onReviewsUpdated={setReviewSummaries}
+            />
+          </Suspense>
+        </ChunkLoadErrorBoundary>
+      )}
+
+      {/* Guest Order Tracking Modal */}
+      {isOrderTrackerOpen && (
+        <ChunkLoadErrorBoundary resetKey="order-tracker-modal" sectionLabel="Track Order">
+          <Suspense fallback={null}>
+            <OrderTrackingModal
+              isOpen={isOrderTrackerOpen}
+              onClose={() => setIsOrderTrackerOpen(false)}
+              initialEmail={currentUser?.email}
             />
           </Suspense>
         </ChunkLoadErrorBoundary>

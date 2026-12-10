@@ -24,9 +24,11 @@ import {
 } from '../server/rfm.ts';
 import { buildSeoHeadPayload } from '../lib/seo.ts';
 import { injectSeoMetaIntoHtml } from '../server/seoHtml.ts';
+import { buildSitemapXml, buildRobotsTxt } from '../server/seoDiscovery.ts';
 import { PRIORITY_CATEGORIES, sortCategoriesWithPriority } from '../components/Storefront.tsx';
 import { resolvePersistentUploadsDir, ensurePersistentUploadDirs } from '../server/uploadsDir.ts';
 import { normalizePromoCode, evaluatePromoForCart } from '../utils/promoEngine.ts';
+import { generateSequentialSku, getCategorySkuCode, getProductTypeSkuCode } from '../utils/skuGenerator.ts';
 import * as XLSX from 'xlsx';
 import {
   isConfiguredCredential,
@@ -39,7 +41,8 @@ import {
   dispatchOrderConfirmationAndCareGuide,
   getSupportOrderEmailRecipient,
   buildSmtpTransportAttempts,
-  isPerOrderEmailDisabled
+  isPerOrderEmailDisabled,
+  resetLowStockAlertCooldownForTests
 } from '../server/integrations.ts';
 import {
   generateDailyOrderWorkbook,
@@ -68,6 +71,18 @@ import {
 import { apiRouter } from '../server/api.ts';
 import { verifyRecaptchaEnterpriseToken } from '../server/recaptcha.ts';
 import { executeRecaptchaEnterprise } from '../lib/recaptcha.ts';
+import {
+  computeGstinCheckDigit,
+  validateIndianGstin,
+  validateIndianCheckoutFields
+} from '../lib/indianValidation.ts';
+import {
+  renderTaxInvoiceHtml,
+  renderTaxInvoicePdf,
+  renderCreditNoteHtml,
+  renderCreditNotePdf
+} from '../server/invoicePdf.ts';
+import { getIstYearMonth } from '../server/gstr1Export.ts';
 
 export async function runCriticalPathTests(): Promise<{ passed: boolean; results: Array<{ test: string; status: 'PASS' | 'FAIL'; message: string }> }> {
   const results: Array<{ test: string; status: 'PASS' | 'FAIL'; message: string }> = [];
@@ -762,7 +777,65 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
     const preTestDbRaw = fs.existsSync(dbFile) ? fs.readFileSync(dbFile, 'utf-8') : null;
 
     try {
-      const targetOrder = db.getOrderById('ord_1002')!;
+      const targetOrder = await db.createOrderAsync({
+        customerId: 'cust_02_recent',
+        customerName: 'Ananya Deshmukh',
+        customerEmail: 'ananya.deshmukh@gmail.com',
+        customerPhone: '+91 99887 65432',
+        status: 'DISPATCHED',
+        currency: 'INR',
+        subtotal: 14500,
+        discountAmount: 0,
+        taxAmount: 2610,
+        shippingFee: 0,
+        totalAmount: 17110,
+        paymentGateway: 'STRIPE',
+        paymentId: 'pi_test_rma_routing',
+        paymentStatus: 'PAID',
+        items: [
+          {
+            id: 'item_rma_test_1',
+            orderId: '',
+            productId: 'prod-w-purse-01',
+            productName: 'The Meera Structured Flap Purse',
+            sku: 'BVL-WOM-PRS-01',
+            category: 'women',
+            quantity: 1,
+            unitPrice: 14500,
+            leatherType: 'VEGETABLE_TANNED_HERITAGE',
+            hsnCode: '4202',
+            gstRate: 0.18,
+            taxAmount: 2610,
+            lineTotal: 17110
+          }
+        ],
+        shippingAddress: {
+          id: 'addr_rma_1',
+          customerId: 'cust_02_recent',
+          recipientName: 'Ananya Deshmukh',
+          phone: '+91 99887 65432',
+          street: 'Penthouse 12B, Koregaon Park Plaza',
+          city: 'Pune',
+          state: 'Maharashtra',
+          pincode: '411001',
+          country: 'India',
+          isDefault: true,
+          addressType: 'SHIPPING'
+        },
+        billingAddress: {
+          id: 'addr_rma_1',
+          customerId: 'cust_02_recent',
+          recipientName: 'Ananya Deshmukh',
+          phone: '+91 99887 65432',
+          street: 'Penthouse 12B, Koregaon Park Plaza',
+          city: 'Pune',
+          state: 'Maharashtra',
+          pincode: '411001',
+          country: 'India',
+          isDefault: true,
+          addressType: 'BILLING'
+        }
+      }, { skipStockDeduction: true });
       const purseSku = targetOrder.items[0].sku;
       const invBefore = db.getInventory().find(i => i.sku === purseSku)!;
       const puneBefore = invBefore.stockByLocation.punePrimaryHub;
@@ -823,24 +896,52 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
 
   // TEST 12: Dual-Mode Cart Recovery Resume Links (Direct ID + Signed HMAC Token)
   try {
-    const directRes = cartRecovery.resolveResumableCart('cart_abandoned_01');
-    const signedToken = cartRecovery.signResumeToken('cart_abandoned_01');
-    const signedRes = cartRecovery.resolveResumableCart('cart_abandoned_01', signedToken);
-    const tamperedRes = cartRecovery.resolveResumableCart('cart_abandoned_01', `${signedToken}tamper`);
-    const missingRes = cartRecovery.resolveResumableCart('cart_does_not_exist');
-    const resumeUrl = cartRecovery.buildCheckoutResumeUrl('cart_abandoned_01');
+    const dbFile12 = path.resolve(process.cwd(), 'src/server/data/store_db.json');
+    const preDb12 = fs.existsSync(dbFile12) ? fs.readFileSync(dbFile12, 'utf-8') : null;
+    try {
+      const seededCart = db.saveCartState({
+        id: 'cart_abandoned_01',
+        customerId: 'cust_03_atrisk',
+        email: 'karan.mehra@apextech.co',
+        phone: '+91 97112 34567',
+        items: [
+          {
+            productId: 'prod-t-bpk-01',
+            productName: 'The Himalayan Transit Rucksack',
+            sku: 'BVL-TRV-BPK-01',
+            unitPrice: 24800,
+            quantity: 1,
+            leatherType: 'VEGETABLE_TANNED_HERITAGE',
+            imageUrl: '/assets/images/himalayan_transit_rucksack_editorial_1773992389098.jpg'
+          }
+        ],
+        subtotal: 24800,
+        currency: 'INR',
+        isAbandoned: true,
+        abandonedAt: new Date().toISOString(),
+        recoveryStage: 'DETECTED',
+        recoveryAttempts: 1,
+        checkoutUrl: 'https://bharatvarshcrafts.com/checkout?resume=cart_abandoned_01',
+        lastActiveAt: new Date().toISOString()
+      });
+      const directRes = cartRecovery.resolveResumableCart(seededCart.id);
+      const signedToken = cartRecovery.signResumeToken(seededCart.id);
+      const signedRes = cartRecovery.resolveResumableCart(seededCart.id, signedToken);
+      const tamperedRes = cartRecovery.resolveResumableCart(seededCart.id, `${signedToken}tamper`);
+      const missingRes = cartRecovery.resolveResumableCart('cart_does_not_exist');
+      const resumeUrl = cartRecovery.buildCheckoutResumeUrl(seededCart.id);
 
-    if (
-      directRes.status === 'OK' &&
-      !directRes.tokenVerified &&
-      directRes.cart.items.length > 0 &&
-      signedRes.status === 'OK' &&
-      signedRes.tokenVerified &&
-      signedRes.cart.email === 'karan.mehra@apextech.co' &&
-      tamperedRes.status === 'INVALID_TOKEN' &&
-      missingRes.status === 'NOT_FOUND' &&
-      resumeUrl.includes('resume=cart_abandoned_01&token=')
-    ) {
+      if (
+        directRes.status === 'OK' &&
+        !directRes.tokenVerified &&
+        directRes.cart.items.length > 0 &&
+        signedRes.status === 'OK' &&
+        signedRes.tokenVerified &&
+        signedRes.cart.email === 'karan.mehra@apextech.co' &&
+        tamperedRes.status === 'INVALID_TOKEN' &&
+        missingRes.status === 'NOT_FOUND' &&
+        resumeUrl.includes('resume=cart_abandoned_01&token=')
+      ) {
       results.push({
         test: 'Cart Recovery Resume Links & Token Verification',
         status: 'PASS',
@@ -852,6 +953,12 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
         status: 'FAIL',
         message: `direct=${directRes.status}, signed=${signedRes.status}, tampered=${tamperedRes.status}, missing=${missingRes.status}`
       });
+      }
+    } finally {
+      if (preDb12) {
+        fs.writeFileSync(dbFile12, preDb12, 'utf-8');
+        (db as any).state = JSON.parse(preDb12);
+      }
     }
   } catch (e: any) {
     results.push({ test: 'Cart Recovery Resume Links & Token Verification', status: 'FAIL', message: e.message });
@@ -1351,13 +1458,73 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
     const preTestDbRaw = fs.existsSync(dbFile) ? fs.readFileSync(dbFile, 'utf-8') : null;
 
     try {
+      const analyticsOrder = await db.createOrderAsync({
+        customerId: 'cust_01_vip',
+        customerName: 'Vikramaditya Singhania',
+        customerEmail: 'vikram.singhania@heritagecrafts.in',
+        customerPhone: '+91 98201 12345',
+        status: 'DELIVERED',
+        currency: 'INR',
+        subtotal: 28900,
+        discountAmount: 0,
+        taxAmount: 5202,
+        shippingFee: 0,
+        totalAmount: 34102,
+        paymentGateway: 'RAZORPAY',
+        paymentId: 'pay_test_analytics_rma',
+        paymentStatus: 'PAID',
+        items: [
+          {
+            id: 'item_anl_1',
+            orderId: '',
+            productId: 'prod-t-brf-01',
+            productName: 'The Viceroy Diplomat Briefcase',
+            sku: 'BVL-TRV-BRF-01',
+            category: 'travell',
+            quantity: 1,
+            unitPrice: 28900,
+            leatherType: 'VEGETABLE_TANNED_HERITAGE',
+            hsnCode: '4202',
+            gstRate: 0.18,
+            taxAmount: 5202,
+            lineTotal: 34102
+          }
+        ],
+        shippingAddress: {
+          id: 'addr_anl_1',
+          customerId: 'cust_01_vip',
+          recipientName: 'Vikramaditya Singhania',
+          phone: '+91 98201 12345',
+          street: '42 Singhania Manor, Altamount Road',
+          city: 'Mumbai',
+          state: 'Maharashtra',
+          pincode: '400026',
+          country: 'India',
+          isDefault: true,
+          addressType: 'SHIPPING'
+        },
+        billingAddress: {
+          id: 'addr_anl_1',
+          customerId: 'cust_01_vip',
+          recipientName: 'Vikramaditya Singhania',
+          phone: '+91 98201 12345',
+          street: '42 Singhania Manor, Altamount Road',
+          city: 'Mumbai',
+          state: 'Maharashtra',
+          pincode: '400026',
+          country: 'India',
+          isDefault: true,
+          addressType: 'BILLING'
+        }
+      }, { skipStockDeduction: true });
+
       const beforeHealth = computeOperationalHealth();
       const beforeCohorts = computeCohortRetention();
       const beforeVelocity = computeSkuReorderVelocity();
 
-      // Trigger an RMA on ord_1001 for HARDWARE_DAMAGE and check dynamic health recalculation
+      // Trigger an RMA on the created order for HARDWARE_DAMAGE and check dynamic health recalculation
       await erpSync.processRMA({
-        orderId: 'ord_1001',
+        orderId: analyticsOrder.id,
         customerId: 'cust_01_vip',
         reason: 'HARDWARE_DAMAGE',
         restockInWarehouse: false,
@@ -1399,6 +1566,8 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
 
   // TEST 19: Patron Self-Service Portal Scoping (/api/patron/overview)
   try {
+    const dbFile19 = path.resolve(process.cwd(), 'src/server/data/store_db.json');
+    const preDb19 = fs.existsSync(dbFile19) ? fs.readFileSync(dbFile19, 'utf-8') : null;
     const app = express();
     app.use(express.json());
     app.use('/api', apiRouter);
@@ -1407,6 +1576,66 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
     });
 
     try {
+      await db.createOrderAsync({
+        customerId: 'cust_01_vip',
+        customerName: 'Vikramaditya Singhania',
+        customerEmail: 'vikram.singhania@heritagecrafts.in',
+        customerPhone: '+91 98201 12345',
+        status: 'DELIVERED',
+        currency: 'INR',
+        subtotal: 28900,
+        discountAmount: 0,
+        taxAmount: 5202,
+        shippingFee: 0,
+        totalAmount: 34102,
+        paymentGateway: 'RAZORPAY',
+        paymentId: 'pay_test_patron_scope',
+        paymentStatus: 'PAID',
+        items: [
+          {
+            id: 'item_scope_1',
+            orderId: '',
+            productId: 'prod-t-brf-01',
+            productName: 'The Viceroy Diplomat Briefcase',
+            sku: 'BVL-TRV-BRF-01',
+            category: 'travell',
+            quantity: 1,
+            unitPrice: 28900,
+            leatherType: 'VEGETABLE_TANNED_HERITAGE',
+            hsnCode: '4202',
+            gstRate: 0.18,
+            taxAmount: 5202,
+            lineTotal: 34102
+          }
+        ],
+        shippingAddress: {
+          id: 'addr_scope_1',
+          customerId: 'cust_01_vip',
+          recipientName: 'Vikramaditya Singhania',
+          phone: '+91 98201 12345',
+          street: '42 Singhania Manor, Altamount Road',
+          city: 'Mumbai',
+          state: 'Maharashtra',
+          pincode: '400026',
+          country: 'India',
+          isDefault: true,
+          addressType: 'SHIPPING'
+        },
+        billingAddress: {
+          id: 'addr_scope_1',
+          customerId: 'cust_01_vip',
+          recipientName: 'Vikramaditya Singhania',
+          phone: '+91 98201 12345',
+          street: '42 Singhania Manor, Altamount Road',
+          city: 'Mumbai',
+          state: 'Maharashtra',
+          pincode: '400026',
+          country: 'India',
+          isDefault: true,
+          addressType: 'BILLING'
+        }
+      }, { skipStockDeduction: true });
+
       const port = (server.address() as any).port;
       const guestRes = await fetch(`http://127.0.0.1:${port}/api/patron/overview`);
 
@@ -1447,6 +1676,10 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
       }
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
+      if (preDb19) {
+        fs.writeFileSync(dbFile19, preDb19, 'utf-8');
+        (db as any).state = JSON.parse(preDb19);
+      }
     }
   } catch (e: any) {
     results.push({ test: 'Patron Self-Service Portal Scoping', status: 'FAIL', message: e.message });
@@ -1454,6 +1687,8 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
 
   // TEST 20: Real GST Invoice PDF & HTML Rendering + Ownership Enforcement
   try {
+    const dbFile20 = path.resolve(process.cwd(), 'src/server/data/store_db.json');
+    const preDb20 = fs.existsSync(dbFile20) ? fs.readFileSync(dbFile20, 'utf-8') : null;
     const app = express();
     app.use(express.json());
     app.use('/api', apiRouter);
@@ -1462,8 +1697,69 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
     });
 
     try {
+      const createdInvOrder = await db.createOrderAsync({
+        customerId: 'cust_01_vip',
+        customerName: 'Vikramaditya Singhania',
+        customerEmail: 'vikram.singhania@heritagecrafts.in',
+        customerPhone: '+91 98201 12345',
+        status: 'DELIVERED',
+        currency: 'INR',
+        subtotal: 28900,
+        discountAmount: 0,
+        taxAmount: 5202,
+        shippingFee: 0,
+        totalAmount: 34102,
+        paymentGateway: 'RAZORPAY',
+        paymentId: 'pay_test_pdf_acl',
+        paymentStatus: 'PAID',
+        items: [
+          {
+            id: 'item_pdf_1',
+            orderId: '',
+            productId: 'prod-t-brf-01',
+            productName: 'The Viceroy Diplomat Briefcase',
+            sku: 'BVL-TRV-BRF-01',
+            category: 'travell',
+            quantity: 1,
+            unitPrice: 28900,
+            leatherType: 'VEGETABLE_TANNED_HERITAGE',
+            hsnCode: '4202',
+            gstRate: 0.18,
+            taxAmount: 5202,
+            lineTotal: 34102
+          }
+        ],
+        shippingAddress: {
+          id: 'addr_pdf_1',
+          customerId: 'cust_01_vip',
+          recipientName: 'Vikramaditya Singhania',
+          phone: '+91 98201 12345',
+          street: '42 Singhania Manor, Altamount Road',
+          city: 'Mumbai',
+          state: 'Maharashtra',
+          pincode: '400026',
+          country: 'India',
+          isDefault: true,
+          addressType: 'SHIPPING'
+        },
+        billingAddress: {
+          id: 'addr_pdf_1',
+          customerId: 'cust_01_vip',
+          recipientName: 'Vikramaditya Singhania',
+          phone: '+91 98201 12345',
+          street: '42 Singhania Manor, Altamount Road',
+          city: 'Mumbai',
+          state: 'Maharashtra',
+          pincode: '400026',
+          country: 'India',
+          isDefault: true,
+          addressType: 'BILLING'
+        }
+      }, { skipStockDeduction: true });
+
       const port = (server.address() as any).port;
-      const slug = 'BVL-INV-26-27-0089.pdf';
+      const invNum = createdInvOrder.invoiceNumber!;
+      const slug = `${invNum.replace(/\//g, '-')}.pdf`;
 
       const unauthRes = await fetch(`http://127.0.0.1:${port}/api/erp/invoices/${slug}`);
 
@@ -1498,7 +1794,7 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
       const htmlBody = await ownerHtmlRes.text();
       const isHtmlValid =
         ownerHtmlRes.status === 200 &&
-        htmlBody.includes('BVL/INV/26-27/0089') &&
+        htmlBody.includes(invNum) &&
         htmlBody.includes('27AABCB1234F1Z8');
 
       if (unauthRes.status === 401 && otherPatronRes.status === 403 && isPdfValid && isHtmlValid) {
@@ -1516,6 +1812,10 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
       }
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
+      if (preDb20) {
+        fs.writeFileSync(dbFile20, preDb20, 'utf-8');
+        (db as any).state = JSON.parse(preDb20);
+      }
     }
   } catch (e: any) {
     results.push({ test: 'GST Invoice PDF & HTML Rendering + Access Control', status: 'FAIL', message: e.message });
@@ -3052,7 +3352,9 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
       'seo_json LONGTEXT NULL',
       'color_variants_json LONGTEXT NULL',
       'loyalty_points_redeemed INT NOT NULL DEFAULT 0',
-      'remaining_points INT NOT NULL DEFAULT 0'
+      'remaining_points INT NOT NULL DEFAULT 0',
+      'buyer_company_name VARCHAR(191) NULL',
+      'buyer_gstin VARCHAR(32) NULL'
     ];
     const missingSchemaClauses = expectedChecks.filter(c => !schemaSql.includes(c));
     const missingAdapterClauses = expectedChecks.filter(c => !adapterSrc.includes(c));
@@ -3075,7 +3377,9 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
       'seo?: SeoMetadata;',
       'colorVariants?: ProductColorVariant[];',
       'loyaltyPointsRedeemed?: number;',
-      'loyaltyCreditStatus?: LoyaltyCreditStatus;'
+      'loyaltyCreditStatus?: LoyaltyCreditStatus;',
+      'buyerCompanyName?: string;',
+      'buyerGstin?: string;'
     ];
     const missingTypeFields = expectedTypes.filter(f => !typesSrc.includes(f));
 
@@ -3424,8 +3728,9 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
               allow_customization: params[15],
               care_kit_included: params[16],
               allow_bio_cactus: params[17],
-              seo_json: params[18],
-              color_variants_json: params[19]
+              warranty_option: params[18],
+              seo_json: params[19],
+              color_variants_json: params[20]
             });
           } else if (clean.startsWith('INSERT INTO bvl_loyalty_transactions')) {
             pushRow('bvl_loyalty_transactions', 'id', {
@@ -3654,9 +3959,109 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
     const { catalog: normalizedCat, changed } = (db as any).normalizeCatalogAssets(legacyCatalog);
 
     const legacyState = structuredClone(db.getFullStateSnapshot());
-    legacyState.hotStampingVectors[0].previewImageUrl = '/src/assets/images/custom_debossing_monogram_1794461810572.jpg';
-    legacyState.carts[0].items[0].imageUrl = '/src/assets/images/product_travel_backpack_folio_1794461810700.jpg';
-    (legacyState.orders[0].items[0] as any).imageUrl = '/src/assets/images/product_men_belt_wallet_1794461808951.jpg';
+    legacyState.hotStampingVectors = [
+      {
+        id: 'hsv_legacy_test',
+        customerId: 'cust_01_vip',
+        productId: 'prod-t-brf-01',
+        productName: 'Test Briefcase',
+        monogramText: 'V.S',
+        foilStyle: 'GOLD_FOIL',
+        fontFamily: 'CINZEL',
+        previewImageUrl: '/src/assets/images/custom_debossing_monogram_1794461810572.jpg',
+        recordedAt: new Date().toISOString()
+      }
+    ];
+    legacyState.carts = [
+      {
+        id: 'cart_legacy_test',
+        email: 'legacy@test.in',
+        items: [
+          {
+            productId: 'prod-t-bpk-01',
+            productName: 'Test Rucksack',
+            sku: 'BVL-TRV-BPK-01',
+            unitPrice: 24800,
+            quantity: 1,
+            leatherType: 'VEGETABLE_TANNED_HERITAGE',
+            imageUrl: '/src/assets/images/product_travel_backpack_folio_1794461810700.jpg'
+          }
+        ],
+        subtotal: 24800,
+        currency: 'INR',
+        isAbandoned: true,
+        recoveryStage: 'DETECTED',
+        recoveryAttempts: 0,
+        checkoutUrl: '/checkout',
+        lastActiveAt: new Date().toISOString()
+      }
+    ];
+    legacyState.orders = [
+      {
+        id: 'ord_legacy_test',
+        orderNumber: 'BVL-2026-0001',
+        customerId: 'cust_01_vip',
+        customerName: 'Legacy Test',
+        customerEmail: 'legacy@test.in',
+        customerPhone: '+91 98201 12345',
+        status: 'PROCESSING',
+        currency: 'INR',
+        subtotal: 4200,
+        discountAmount: 0,
+        taxAmount: 756,
+        shippingFee: 0,
+        totalAmount: 4956,
+        paymentGateway: 'RAZORPAY',
+        paymentStatus: 'PAID',
+        items: [
+          {
+            id: 'item_leg_1',
+            orderId: 'ord_legacy_test',
+            productId: 'prod-m-belt-01',
+            productName: 'Test Belt',
+            sku: 'BVL-MEN-BLT-01',
+            category: 'men',
+            quantity: 1,
+            unitPrice: 4200,
+            leatherType: 'VEGETABLE_TANNED_HERITAGE',
+            hsnCode: '4203',
+            gstRate: 0.18,
+            taxAmount: 756,
+            lineTotal: 4956,
+            imageUrl: '/src/assets/images/product_men_belt_wallet_1794461808951.jpg'
+          } as any
+        ],
+        shippingAddress: {
+          id: 'addr_leg',
+          customerId: 'cust_01_vip',
+          recipientName: 'Legacy Test',
+          phone: '+91 98201 12345',
+          street: '10 MG Road',
+          city: 'Pune',
+          state: 'Maharashtra',
+          pincode: '411001',
+          country: 'India',
+          isDefault: true,
+          addressType: 'SHIPPING'
+        },
+        billingAddress: {
+          id: 'addr_leg',
+          customerId: 'cust_01_vip',
+          recipientName: 'Legacy Test',
+          phone: '+91 98201 12345',
+          street: '10 MG Road',
+          city: 'Pune',
+          state: 'Maharashtra',
+          pincode: '411001',
+          country: 'India',
+          isDefault: true,
+          addressType: 'BILLING'
+        },
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        isGstInvoiceGenerated: false
+      }
+    ];
     const migratedState = (db as any).migrateLegacyState(legacyState);
 
     const normalizedOk =
@@ -7679,9 +8084,9 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
         discountAmount: 0,
         loyaltyPointsRedeemed: 50,
         loyaltyDiscountAmount: 50,
-        taxAmount: 720,
+        taxAmount: 711,
         shippingFee: 0,
-        totalAmount: 4670,
+        totalAmount: 4661,
         paymentGateway: 'RAZORPAY',
         paymentId: 'pay_loy_cancel',
         paymentStatus: 'PAID',
@@ -8149,6 +8554,2181 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
   } catch (e: any) {
     results.push({
       test: 'Product Video YouTube/Vimeo Iframe Playback & Security Allowlist',
+      status: 'FAIL',
+      message: e.message
+    });
+  }
+
+  // TABULAR GST INVOICE (HTML + PDF) & PER-PRODUCT CATALOGUE WARRANTY REGISTRATION TEST
+  try {
+    const { renderTaxInvoiceHtml, renderTaxInvoicePdf } = await import('../server/invoicePdf.ts');
+    const dbFile = path.resolve(process.cwd(), 'src/server/data/store_db.json');
+    const catalogFile = path.resolve(process.cwd(), 'src/server/catalog.json');
+    const preDbRaw = fs.existsSync(dbFile) ? fs.readFileSync(dbFile, 'utf-8') : null;
+    const preCatalogRaw = fs.existsSync(catalogFile) ? fs.readFileSync(catalogFile, 'utf-8') : null;
+    const preStateClone = structuredClone((db as any).state);
+    const preCatalogClone = structuredClone((db as any).catalogCache);
+
+    const invApp = express();
+    invApp.use(express.json({ limit: '10mb' }));
+    invApp.use('/api', apiRouter);
+    const invServer = await new Promise<http.Server>((resolve) => {
+      const s = invApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const port = (invServer.address() as any).port;
+      const managerToken = signSessionJwt({
+        sub: 'uid_master_sunil',
+        email: 'sunilchain@gmail.com',
+        name: 'Sunil Chainani',
+        role: 'STORE_MANAGER'
+      });
+
+      // 1. Configure per-product warrantyOption in Catalog (5-Year Heirloom, No Warranty, Custom 3-Year)
+      const currentCat = db.getCatalog();
+      const updatedProducts = currentCat.products.map((p: any, idx: number) => {
+        if (idx === 0) return { ...p, warrantyOption: '5-Year Heirloom Leather & Hardware Warranty' };
+        if (idx === 1) return { ...p, warrantyOption: 'No Warranty' };
+        if (idx === 2) return { ...p, warrantyOption: '3-Year Bespoke Stitch & Brass Warranty' };
+        return p;
+      });
+      await db.saveCatalogAsync(
+        { categories: currentCat.categories, products: updatedProducts },
+        'sunilchain@gmail.com'
+      );
+
+      const reloadedCat = db.getCatalog();
+      const p0 = reloadedCat.products[0];
+      const p1 = reloadedCat.products[1];
+      const p2 = reloadedCat.products[2];
+      const catalogWarrantyOk =
+        p0.warrantyOption === '5-Year Heirloom Leather & Hardware Warranty' &&
+        p1.warrantyOption === 'No Warranty' &&
+        p2.warrantyOption === '3-Year Bespoke Stitch & Brass Warranty' &&
+        reloadedCat.products.every((p: any) => typeof p.warrantyOption === 'string' && p.warrantyOption.length > 0);
+
+      // 2. Storefront checkout with 1 warranted product + 1 No Warranty product (Intra-state Maharashtra)
+      const checkoutRes = await fetch(`http://127.0.0.1:${port}/api/checkout/place-order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Aarav Deshmukh',
+          customerEmail: 'aarav.deshmukh@example.com',
+          customerPhone: '+91 98220 44556',
+          shippingAddress: {
+            street: '42 Koregaon Park',
+            city: 'Pune',
+            state: 'Maharashtra',
+            pincode: '411001',
+            country: 'India'
+          },
+          items: [
+            {
+              productId: p0.id,
+              sku: p0.sku,
+              quantity: 1,
+              customization: { monogramInitials: 'A.D', foilType: 'GOLD_FOIL', placement: 'Bottom Right' }
+            },
+            {
+              productId: p1.id,
+              sku: p1.sku,
+              quantity: 1
+            }
+          ]
+        })
+      });
+      const checkoutData: any = await checkoutRes.json();
+      const placedOrder = checkoutData.order;
+      const expectedRegId1 = `WRN-${placedOrder?.orderNumber}-01`;
+
+      const warrantiesForOrder = db.getWarranties().filter((w) => w.orderId === placedOrder?.id);
+      const checkoutWarrantyOk =
+        checkoutRes.status === 201 &&
+        placedOrder?.items?.[0]?.warrantyOption === '5-Year Heirloom Leather & Hardware Warranty' &&
+        placedOrder?.items?.[0]?.warrantyRegId === expectedRegId1 &&
+        placedOrder?.items?.[1]?.warrantyOption === 'No Warranty' &&
+        placedOrder?.items?.[1]?.warrantyRegId === 'N/A' &&
+        warrantiesForOrder.length === 1 &&
+        warrantiesForOrder[0].warrantyRegId === expectedRegId1 &&
+        warrantiesForOrder[0].warrantyOption === '5-Year Heirloom Leather & Hardware Warranty' &&
+        warrantiesForOrder[0].warrantyPeriodYears === 5;
+
+      // 3. ERP Quote Push Order with Custom 3-Year Warranty
+      const erpPushRes = await fetch(`http://127.0.0.1:${port}/api/erp/quotes/push-order`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${managerToken}`
+        },
+        body: JSON.stringify({
+          customerName: 'Deccan Holdings Pvt Ltd',
+          customerEmail: 'procurement@deccanholdings.in',
+          customerPhone: '+91 98230 11223',
+          items: [{ productId: p2.id, sku: p2.sku, quantity: 2 }],
+          dealType: 'WHOLESALE_BULK'
+        })
+      });
+      const erpPushData: any = await erpPushRes.json();
+      const erpOrder = erpPushData.order;
+      const expectedErpRegId = `WRN-${erpOrder?.orderNumber}-01`;
+      const erpWarranties = db.getWarranties().filter((w) => w.orderId === erpOrder?.id);
+      const erpWarrantyOk =
+        (erpPushRes.status === 200 || erpPushRes.status === 201) &&
+        erpOrder?.items?.[0]?.warrantyOption === '3-Year Bespoke Stitch & Brass Warranty' &&
+        erpOrder?.items?.[0]?.warrantyRegId === expectedErpRegId &&
+        erpWarranties.length === 1 &&
+        erpWarranties[0].warrantyRegId === expectedErpRegId &&
+        erpWarranties[0].warrantyPeriodYears === 3;
+
+      // 4. Render Intra-State (CGST + SGST) and Inter-State (IGST) HTML & PDF Invoices
+      const invoiceRecord = db.getInvoices().find((i) => i.orderId === placedOrder?.id)!;
+      const cfg = db.getConfig();
+      const intraHtml = renderTaxInvoiceHtml(invoiceRecord, placedOrder, cfg);
+      const intraPdfBuf = renderTaxInvoicePdf(invoiceRecord, placedOrder, cfg);
+      const intraPdfText = intraPdfBuf.toString('latin1');
+
+      const interInvoice = {
+        ...invoiceRecord,
+        placeOfSupply: 'Karnataka',
+        isInterState: true,
+        cgstAmount: 0,
+        sgstAmount: 0,
+        igstAmount: invoiceRecord.cgstAmount + invoiceRecord.sgstAmount
+      };
+      const interHtml = renderTaxInvoiceHtml(interInvoice, placedOrder, cfg);
+      const interPdfText = renderTaxInvoicePdf(interInvoice, placedOrder, cfg).toString('latin1');
+
+      const htmlInvoiceOk =
+        intraHtml.includes('Particular &amp; Warranty Registration') &&
+        intraHtml.includes('width:42%;') &&
+        intraHtml.includes('width:8%;') &&
+        intraHtml.includes('width:12%;') &&
+        intraHtml.includes('width:13%;') &&
+        intraHtml.includes('Amount / Taxable (&#8377;)') &&
+        intraHtml.includes('Total Amount (&#8377;)') &&
+        intraHtml.includes('5-Year Heirloom Leather &amp; Hardware Warranty') &&
+        intraHtml.includes(expectedRegId1) &&
+        intraHtml.includes('Warranty: No Warranty') &&
+        intraHtml.includes('Taxation &amp; Value Summary') &&
+        intraHtml.includes('CGST @ 9%') &&
+        intraHtml.includes('SGST @ 9%') &&
+        intraHtml.includes('TOTAL TAX INVOICE AMOUNT') &&
+        !intraHtml.includes('Includes 2-Year Solid Brass Hardware Warranty') &&
+        !intraHtml.includes('carries a 2-year structural warranty from invoice date') &&
+        interHtml.includes('IGST @ 18%');
+
+      const pdfInvoiceOk =
+        intraPdfText.startsWith('%PDF-1.4') &&
+        intraPdfText.includes('Particular & Warranty Registration') &&
+        intraPdfText.includes('Amount /') &&
+        intraPdfText.includes('Taxable \\(Rs.\\)') &&
+        intraPdfText.includes('TAXATION & VALUE SUMMARY') &&
+        intraPdfText.includes('CGST @ 9%') &&
+        intraPdfText.includes('SGST @ 9%') &&
+        intraPdfText.includes('TOTAL TAX INVOICE AMOUNT') &&
+        intraPdfText.includes('5-Year Heirloom Leather & Hardware Warranty') &&
+        intraPdfText.includes(expectedRegId1) &&
+        intraPdfText.includes('Warranty: No Warranty') &&
+        intraPdfText.includes('re S') &&
+        intraPdfText.includes('l S') &&
+        !intraPdfText.includes('Includes 2-Year Solid Brass Hardware Warranty') &&
+        interPdfText.includes('IGST @ 18%');
+
+      // 5. Static UI wiring checks
+      const catMgrSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CatalogManager.tsx'), 'utf-8');
+      const portalSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PatronPortalView.tsx'), 'utf-8');
+      const uiWiredOk =
+        catMgrSrc.includes('Warranty Registration Option') &&
+        catMgrSrc.includes('WARRANTY_OPTION_PRESETS') &&
+        catMgrSrc.includes('Custom Warranty') &&
+        portalSrc.includes('w.warrantyRegId || w.hardwareSerial') &&
+        portalSrc.includes('w.warrantyOption');
+
+      if (catalogWarrantyOk && checkoutWarrantyOk && erpWarrantyOk && htmlInvoiceOk && pdfInvoiceOk && uiWiredOk) {
+        results.push({
+          test: 'Tabular GST Invoice (HTML + PDF) & Per-Product Catalogue Warranty Registration',
+          status: 'PASS',
+          message:
+            'Verified catalog warrantyOption presets/custom persistence, checkout & ERP quote WRN registration snapshots, My Atelier auto-enrollment, 6-column bordered HTML & PDF GST invoices, CGST/SGST & IGST summary box, and removal of hardcoded warranty declaration.'
+        });
+      } else {
+        results.push({
+          test: 'Tabular GST Invoice (HTML + PDF) & Per-Product Catalogue Warranty Registration',
+          status: 'FAIL',
+          message: `catalogWarranty=${catalogWarrantyOk}, checkoutWarranty=${checkoutWarrantyOk}, erpWarranty=${erpWarrantyOk}, htmlInvoice=${htmlInvoiceOk}, pdfInvoice=${pdfInvoiceOk}, uiWired=${uiWiredOk}`
+        });
+      }
+    } finally {
+      await new Promise<void>((resolve) => invServer.close(() => resolve()));
+      (db as any).state = preStateClone;
+      (db as any).catalogCache = preCatalogClone;
+      if (preDbRaw !== null) fs.writeFileSync(dbFile, preDbRaw, 'utf-8');
+      if (preCatalogRaw !== null) fs.writeFileSync(catalogFile, preCatalogRaw, 'utf-8');
+    }
+  } catch (e: any) {
+    results.push({
+      test: 'Tabular GST Invoice (HTML + PDF) & Per-Product Catalogue Warranty Registration',
+      status: 'FAIL',
+      message: e.message
+    });
+  }
+
+  // PATRON STOCK PRIVACY (PUBLIC API + CHECKOUT ERRORS + UI COMPONENTS) TEST
+  try {
+    const privApp = express();
+    privApp.use(express.json());
+    privApp.use('/api', apiRouter);
+    const privServer = await new Promise<http.Server>((resolve) => {
+      const s = privApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const port = (privServer.address() as any).port;
+      const patronJwt = signSessionJwt({
+        sub: 'uid_vikram',
+        email: 'vikram.singhania@heritagecrafts.in',
+        name: 'Vikramaditya Singhania',
+        role: 'PATRON'
+      });
+      const staffJwt = signSessionJwt({
+        sub: 'uid_master_sunil',
+        email: 'sunilchain@gmail.com',
+        name: 'Sunil Chainani',
+        role: 'STORE_MANAGER'
+      });
+
+      const guestCatRes = await fetch(`http://127.0.0.1:${port}/api/catalog`);
+      const guestCatData: any = await guestCatRes.json();
+      const patronCatRes = await fetch(`http://127.0.0.1:${port}/api/catalog`, {
+        headers: { Authorization: `Bearer ${patronJwt}` }
+      });
+      const patronCatData: any = await patronCatRes.json();
+      const staffCatRes = await fetch(`http://127.0.0.1:${port}/api/catalog`, {
+        headers: { Authorization: `Bearer ${staffJwt}` }
+      });
+      const staffCatData: any = await staffCatRes.json();
+
+      const hasNoNumericStock = (products: any[]) =>
+        Array.isArray(products) &&
+        products.length > 0 &&
+        products.every((p: any) => {
+          const prodClean =
+            p.stockCount === undefined &&
+            p.puneStock === undefined &&
+            p.mumbaiStock === undefined &&
+            typeof p.inStock === 'boolean';
+          const variantsClean =
+            !Array.isArray(p.colorVariants) ||
+            p.colorVariants.every(
+              (v: any) =>
+                v.stockCount === undefined &&
+                v.puneStock === undefined &&
+                v.mumbaiStock === undefined &&
+                typeof v.inStock === 'boolean'
+            );
+          return prodClean && variantsClean;
+        });
+
+      const guestStrippedOk = guestCatRes.status === 200 && hasNoNumericStock(guestCatData?.catalog?.products);
+      const patronStrippedOk = patronCatRes.status === 200 && hasNoNumericStock(patronCatData?.catalog?.products);
+      const staffFullOk =
+        staffCatRes.status === 200 &&
+        Array.isArray(staffCatData?.catalog?.products) &&
+        staffCatData.catalog.products.some((p: any) => typeof p.stockCount === 'number' && typeof p.puneStock === 'number');
+
+      // Checkout with excessive quantity returns 409 without exposing exact unit count
+      const firstProd = staffCatData.catalog.products[0];
+      const overOrderRes = await fetch(`http://127.0.0.1:${port}/api/checkout/place-order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Privacy Test Patron',
+          customerEmail: 'privacy.test@example.com',
+          customerPhone: '+91 98201 22334',
+          shippingAddress: {
+            street: '10 MG Road',
+            city: 'Pune',
+            state: 'Maharashtra',
+            pincode: '411001',
+            country: 'India'
+          },
+          items: [{ productId: firstProd.id, sku: firstProd.sku, quantity: 99999 }]
+        })
+      });
+      const overOrderData: any = await overOrderRes.json();
+      const checkoutRedactedOk =
+        overOrderRes.status === 409 &&
+        typeof overOrderData?.error === 'string' &&
+        !/Only\s+\d+\s+unit/i.test(overOrderData.error);
+
+      // Static UI audit across patron-facing components
+      const modalSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ProductDetailModal.tsx'), 'utf-8');
+      const storeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/Storefront.tsx'), 'utf-8');
+      const cartSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CartDrawer.tsx'), 'utf-8');
+      const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+      const uiCleanOk =
+        !modalSrc.includes('Available Stock (') &&
+        !modalSrc.includes('Available Warehouse Stock') &&
+        !modalSrc.includes('available)`') &&
+        !storeSrc.includes('left{inBagQty') &&
+        !storeSrc.includes('left)`') &&
+        !cartSrc.includes('pcs available)') &&
+        !cartSrc.includes('Max available stock (') &&
+        !appSrc.includes('available in warehouse stock');
+
+      if (guestStrippedOk && patronStrippedOk && staffFullOk && checkoutRedactedOk && uiCleanOk) {
+        results.push({
+          test: 'Patron Stock Count Privacy (Public API, Checkout Errors & Storefront/Modal/Cart UI)',
+          status: 'PASS',
+          message:
+            'Verified /api/catalog strips numeric stock counts for guests & patrons while preserving boolean inStock and full staff visibility, checkout 409 omits unit counts, and all patron UI views hide stock numbers.'
+        });
+      } else {
+        results.push({
+          test: 'Patron Stock Count Privacy (Public API, Checkout Errors & Storefront/Modal/Cart UI)',
+          status: 'FAIL',
+          message: `guestStripped=${guestStrippedOk}, patronStripped=${patronStrippedOk}, staffFull=${staffFullOk}, checkoutRedacted=${checkoutRedactedOk}, uiClean=${uiCleanOk}`
+        });
+      }
+    } finally {
+      await new Promise<void>((resolve) => privServer.close(() => resolve()));
+    }
+  } catch (e: any) {
+    results.push({
+      test: 'Patron Stock Count Privacy (Public API, Checkout Errors & Storefront/Modal/Cart UI)',
+      status: 'FAIL',
+      message: e.message
+    });
+  }
+
+  // GST-COMPLIANT LOYALTY CREDIT PRE-TAX DEDUCTION & INVOICE RECALCULATION TEST
+  try {
+    const dbFile = path.resolve(process.cwd(), 'src/server/data/store_db.json');
+    const preDbRaw = fs.existsSync(dbFile) ? fs.readFileSync(dbFile, 'utf-8') : null;
+    const preStateClone = JSON.parse(JSON.stringify((db as any).state));
+
+    const loyGstApp = express();
+    loyGstApp.use(express.json());
+    loyGstApp.use('/api', apiRouter);
+    const loyGstServer = await new Promise<http.Server>((resolve) => {
+      const s = loyGstApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const port = (loyGstServer.address() as any).port;
+      const testEmail = 'gst.loyalty.patron@heritagecrafts.in';
+      const { customer: loyPatron } = db.findOrCreateCustomer({
+        email: testEmail,
+        phone: '+91 98201 77889',
+        fullName: 'Aarav Kulkarni',
+        identityUid: 'uid_gst_loy_patron',
+        address: {
+          street: '42 Koregaon Park',
+          city: 'Pune',
+          state: 'Maharashtra',
+          pincode: '411001',
+          country: 'India'
+        }
+      });
+
+      // Seed generous redeemable loyalty points (25,000 pts) directly into loyalty ledger
+      const nowIso = new Date().toISOString();
+      const expIso = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
+      ((db as any).state.loyaltyTransactions as any[]).push({
+        id: `loy_gst_seed_${Date.now()}`,
+        customerId: loyPatron.id,
+        type: 'ADJUSTMENT',
+        points: 25000,
+        remainingPoints: 25000,
+        description: 'GST Compliance Test Credit Seed',
+        createdAt: nowIso,
+        expiresAt: expIso
+      });
+
+      const patronJwt = signSessionJwt({
+        sub: 'uid_gst_loy_patron',
+        email: testEmail,
+        name: 'Aarav Kulkarni',
+        role: 'PATRON'
+      });
+
+      const getEffectivePrice = (p: any) =>
+        typeof p.offerPrice === 'number' && p.offerPrice > 0 && p.offerPrice < p.price
+          ? Number(p.offerPrice)
+          : Number(p.price);
+
+      const allProducts = db.getCatalog().products || [];
+      const inStockProducts = allProducts.filter((p: any) => {
+        const inv = db.getInventory().find((i) => i.productId === p.id || i.sku === p.sku);
+        const qty = inv
+          ? (inv.stockByLocation?.punePrimaryHub || 0) + (inv.stockByLocation?.mumbaiWarehouse || 0)
+          : Number(p.stockCount ?? 0);
+        return qty >= 5 && getEffectivePrice(p) >= 500;
+      });
+      const primaryProd = inStockProducts[0];
+      const secondaryProd =
+        inStockProducts.find((p: any) => p.id !== primaryProd.id && p.gstRate !== primaryProd.gstRate) ||
+        inStockProducts.find((p: any) => p.id !== primaryProd.id) ||
+        primaryProd;
+
+      // Scenario 1: Single-SKU checkout with 200 Loyalty Points redeemed
+      const p1Price = getEffectivePrice(primaryProd);
+      const p1Rate = typeof primaryProd.gstRate === 'number' ? primaryProd.gstRate : 0.18;
+      const redeemPts1 = 200;
+      const expectedTaxable1 = p1Price - redeemPts1;
+      const expectedTax1 = Math.round(expectedTaxable1 * p1Rate);
+      const expectedTotal1 = expectedTaxable1 + expectedTax1;
+      const wrongPostTaxGst1 = Math.round(p1Price * p1Rate);
+
+      const res1 = await fetch(`http://127.0.0.1:${port}/api/checkout/place-order`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${patronJwt}`
+        },
+        body: JSON.stringify({
+          customerId: 'uid_gst_loy_patron',
+          customerName: 'Aarav Kulkarni',
+          customerEmail: testEmail,
+          customerPhone: '+91 98201 77889',
+          useLoyaltyPoints: true,
+          loyaltyPointsToRedeem: redeemPts1,
+          shippingAddress: {
+            street: '42 Koregaon Park',
+            city: 'Pune',
+            state: 'Maharashtra',
+            pincode: '411001',
+            country: 'India'
+          },
+          items: [{ productId: primaryProd.id, sku: primaryProd.sku, quantity: 1 }]
+        })
+      });
+      const data1: any = await res1.json();
+      const o1 = data1?.order;
+      const inv1 = db.getInvoices().find((inv: any) => inv.orderId === o1?.id);
+      const scenario1Ok =
+        res1.status === 201 &&
+        o1?.subtotal === p1Price &&
+        o1?.loyaltyPointsRedeemed === redeemPts1 &&
+        o1?.loyaltyDiscountAmount === redeemPts1 &&
+        o1?.taxAmount === expectedTax1 &&
+        o1?.taxAmount < wrongPostTaxGst1 &&
+        o1?.totalAmount === expectedTotal1 &&
+        o1?.items?.[0]?.taxAmount === expectedTax1 &&
+        o1?.items?.[0]?.lineTotal === expectedTotal1 &&
+        inv1?.taxableValue === expectedTaxable1 &&
+        (inv1?.cgstAmount || 0) + (inv1?.sgstAmount || 0) === expectedTax1 &&
+        inv1?.totalInvoiceAmount === expectedTotal1;
+
+      // Scenario 2: Mixed-GST two-SKU cart with 350 Loyalty Points redeemed
+      const p2Price = getEffectivePrice(secondaryProd);
+      const p2Rate = typeof secondaryProd.gstRate === 'number' ? secondaryProd.gstRate : 0.18;
+      const redeemPts2 = 350;
+      const sub2 = p1Price + p2Price;
+      const share0 = Math.round((redeemPts2 * p1Price) / sub2);
+      const share1 = redeemPts2 - share0;
+      const expTax2 =
+        Math.round((p1Price - share0) * p1Rate) + Math.round((p2Price - share1) * p2Rate);
+      const expTaxable2 = sub2 - redeemPts2;
+      const expTotal2 = expTaxable2 + expTax2;
+
+      const res2 = await fetch(`http://127.0.0.1:${port}/api/checkout/place-order`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${patronJwt}`
+        },
+        body: JSON.stringify({
+          customerId: 'uid_gst_loy_patron',
+          customerName: 'Aarav Kulkarni',
+          customerEmail: testEmail,
+          customerPhone: '+91 98201 77889',
+          useLoyaltyPoints: true,
+          loyaltyPointsToRedeem: redeemPts2,
+          shippingAddress: {
+            street: '42 Koregaon Park',
+            city: 'Pune',
+            state: 'Maharashtra',
+            pincode: '411001',
+            country: 'India'
+          },
+          items: [
+            { productId: primaryProd.id, sku: primaryProd.sku, quantity: 1 },
+            { productId: secondaryProd.id, sku: secondaryProd.sku, quantity: 1 }
+          ]
+        })
+      });
+      const data2: any = await res2.json();
+      const o2 = data2?.order;
+      const inv2 = db.getInvoices().find((inv: any) => inv.orderId === o2?.id);
+      const lineTotalSum2 = (o2?.items || []).reduce((s: number, it: any) => s + Number(it.lineTotal || 0), 0);
+      const scenario2Ok =
+        res2.status === 201 &&
+        o2?.loyaltyDiscountAmount === redeemPts2 &&
+        o2?.taxAmount === expTax2 &&
+        o2?.totalAmount === expTotal2 &&
+        lineTotalSum2 === expTotal2 &&
+        inv2?.taxableValue === expTaxable2 &&
+        inv2?.totalInvoiceAmount === expTotal2;
+
+      // Scenario 3: 100% Loyalty Credit coverage caps at pre-GST taxable value -> GST = 0, Total = 0
+      const res3 = await fetch(`http://127.0.0.1:${port}/api/checkout/place-order`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${patronJwt}`
+        },
+        body: JSON.stringify({
+          customerId: 'uid_gst_loy_patron',
+          customerName: 'Aarav Kulkarni',
+          customerEmail: testEmail,
+          customerPhone: '+91 98201 77889',
+          useLoyaltyPoints: true,
+          shippingAddress: {
+            street: '42 Koregaon Park',
+            city: 'Pune',
+            state: 'Maharashtra',
+            pincode: '411001',
+            country: 'India'
+          },
+          items: [{ productId: primaryProd.id, sku: primaryProd.sku, quantity: 1 }]
+        })
+      });
+      const data3: any = await res3.json();
+      const o3 = data3?.order;
+      const inv3 = db.getInvoices().find((inv: any) => inv.orderId === o3?.id);
+      const scenario3Ok =
+        res3.status === 201 &&
+        o3?.loyaltyPointsRedeemed === p1Price &&
+        o3?.loyaltyDiscountAmount === p1Price &&
+        o3?.taxAmount === 0 &&
+        o3?.totalAmount === 0 &&
+        o3?.items?.[0]?.lineTotal === 0 &&
+        inv3?.taxableValue === 0 &&
+        inv3?.cgstAmount === 0 &&
+        inv3?.sgstAmount === 0 &&
+        inv3?.totalInvoiceAmount === 0 &&
+        data3?.gateway?.mode === 'LOYALTY_POINTS_FULL';
+
+      // Scenario 4: HTML & PDF Tax Invoice render Loyalty Credit above Taxable Value & handle ₹0 fully-credited rows
+      const { renderTaxInvoiceHtml, renderTaxInvoicePdf } = await import('../server/invoicePdf.ts');
+      const cfg = db.getConfig();
+      const html1 = inv1 ? renderTaxInvoiceHtml(inv1, o1, cfg) : '';
+      const pdf1Str = inv1 ? renderTaxInvoicePdf(inv1, o1, cfg).toString('latin1') : '';
+      const html3 = inv3 ? renderTaxInvoiceHtml(inv3, o3, cfg) : '';
+      const loyaltyIdxHtml = html1.indexOf(`Loyalty Credit (${redeemPts1} pts)`);
+      const taxableIdxHtml = html1.indexOf('Taxable Value');
+      const invoiceRenderOk =
+        loyaltyIdxHtml > -1 &&
+        taxableIdxHtml > loyaltyIdxHtml &&
+        pdf1Str.includes(`Loyalty Credit \\(${redeemPts1} pts\\)`) &&
+        html3.includes(`Loyalty Credit (${p1Price} pts)`) &&
+        html3.includes('&#8377;0');
+
+      if (scenario1Ok && scenario2Ok && scenario3Ok && invoiceRenderOk) {
+        results.push({
+          test: 'GST-Compliant Loyalty Credit Pre-Tax Deduction & Invoice Recalculation',
+          status: 'PASS',
+          message: `Verified single-SKU (taxable ₹${expectedTaxable1}, GST ₹${expectedTax1} vs unadjusted ₹${wrongPostTaxGst1}), mixed-GST proportional allocation (total ₹${expTotal2}), 100% pre-GST loyalty cap (GST ₹0, Total ₹0), and HTML/PDF invoice presentation.`
+        });
+      } else {
+        results.push({
+          test: 'GST-Compliant Loyalty Credit Pre-Tax Deduction & Invoice Recalculation',
+          status: 'FAIL',
+          message: `scenario1=${scenario1Ok} (o1Tax=${o1?.taxAmount}/${expectedTax1}, inv1Taxable=${inv1?.taxableValue}/${expectedTaxable1}), scenario2=${scenario2Ok}, scenario3=${scenario3Ok}, invoiceRender=${invoiceRenderOk}`
+        });
+      }
+    } finally {
+      await new Promise<void>((resolve) => loyGstServer.close(() => resolve()));
+      (db as any).state = preStateClone;
+      if (preDbRaw !== null) fs.writeFileSync(dbFile, preDbRaw, 'utf-8');
+    }
+  } catch (e: any) {
+    results.push({
+      test: 'GST-Compliant Loyalty Credit Pre-Tax Deduction & Invoice Recalculation',
+      status: 'FAIL',
+      message: e.message
+    });
+  }
+
+  // FRESH DATABASE WISHLIST TOGGLE CRASH REGRESSION TEST (UNDEFINED ARRAYS & CUSTOMER.WISHLIST)
+  try {
+    const dbFile = path.resolve(process.cwd(), 'src/server/data/store_db.json');
+    const preDbRaw = fs.existsSync(dbFile) ? fs.readFileSync(dbFile, 'utf-8') : null;
+    const preStateClone = JSON.parse(JSON.stringify((db as any).state));
+
+    const wlApp = express();
+    wlApp.use(express.json());
+    wlApp.use('/api', apiRouter);
+    const wlServer = await new Promise<http.Server>((resolve) => {
+      const s = wlApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const port = (wlServer.address() as any).port;
+      const firstProd = (db.getCatalog().products || [])[0];
+      const migratedEmpty = (db as any).migrateLegacyState({
+        customers: [
+          {
+            id: 'cust_bare_01',
+            email: 'bare.patron@heritagecrafts.in',
+            phone: '',
+            fullName: 'Bare Profile Patron',
+            role: 'PATRON'
+            // wishlist intentionally missing
+          }
+        ]
+        // auditLogs, loyaltyTransactions, orders, etc. intentionally missing
+      });
+      const migrationOk =
+        Array.isArray(migratedEmpty.auditLogs) &&
+        Array.isArray(migratedEmpty.customers) &&
+        Array.isArray(migratedEmpty.customers[0].wishlist) &&
+        Array.isArray(migratedEmpty.loyaltyTransactions) &&
+        Array.isArray(migratedEmpty.orders);
+
+      // Directly inject a raw partial state (simulating fresh DB hydration before normalization)
+      (db as any).state = {
+        ...migratedEmpty,
+        auditLogs: undefined,
+        loyaltyTransactions: undefined,
+        customers: [
+          {
+            ...migratedEmpty.customers[0],
+            wishlist: undefined
+          }
+        ]
+      };
+
+      const bareJwt = signSessionJwt({
+        sub: 'uid_bare_01',
+        email: 'bare.patron@heritagecrafts.in',
+        name: 'Bare Profile Patron',
+        role: 'PATRON'
+      });
+      const brandNewJwt = signSessionJwt({
+        sub: 'uid_fresh_new_02',
+        email: 'fresh.new.patron@heritagecrafts.in',
+        name: 'Fresh Deployment Patron',
+        role: 'PATRON'
+      });
+
+      // 1. Overview on patron with undefined wishlist returns normalized arrays
+      const ovRes = await fetch(`http://127.0.0.1:${port}/api/patron/overview`, {
+        headers: { Authorization: `Bearer ${bareJwt}` }
+      });
+      const ovData: any = await ovRes.json();
+      const overviewOk =
+        ovRes.status === 200 &&
+        Array.isArray(ovData?.wishlist) &&
+        Array.isArray(ovData?.patron?.wishlist);
+
+      // 2. POST /api/patron/wishlist for existing patron with undefined wishlist + undefined auditLogs
+      const addBareRes = await fetch(`http://127.0.0.1:${port}/api/patron/wishlist`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bareJwt}` },
+        body: JSON.stringify({ productId: firstProd.id })
+      });
+      const addBareData: any = await addBareRes.json();
+      const addBareOk =
+        addBareRes.status === 201 &&
+        addBareData?.success === true &&
+        Array.isArray(addBareData?.wishlist) &&
+        addBareData.wishlist.some((w: any) => w.productId === firstProd.id);
+
+      // 3. POST /api/patron/wishlist for brand-new patron (triggers new customer + loyaltyTransactions.unshift + auditLogs.unshift)
+      (db as any).state.auditLogs = undefined;
+      (db as any).state.loyaltyTransactions = undefined;
+      const addNewRes = await fetch(`http://127.0.0.1:${port}/api/patron/wishlist`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${brandNewJwt}` },
+        body: JSON.stringify({ productId: firstProd.id })
+      });
+      const addNewData: any = await addNewRes.json();
+      const addNewOk =
+        addNewRes.status === 201 &&
+        addNewData?.success === true &&
+        Array.isArray(addNewData?.wishlist) &&
+        addNewData.wishlist.length === 1;
+
+      // 4. POST /api/patron/wishlist/toggle removes then re-adds cleanly
+      const toggleOffRes = await fetch(`http://127.0.0.1:${port}/api/patron/wishlist/toggle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${brandNewJwt}` },
+        body: JSON.stringify({ productId: firstProd.id })
+      });
+      const toggleOffData: any = await toggleOffRes.json();
+      const toggleOnRes = await fetch(`http://127.0.0.1:${port}/api/patron/wishlist/toggle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${brandNewJwt}` },
+        body: JSON.stringify({ productId: firstProd.id })
+      });
+      const toggleOnData: any = await toggleOnRes.json();
+      const toggleOk =
+        toggleOffRes.status === 200 &&
+        toggleOffData?.wishlisted === false &&
+        Array.isArray(toggleOffData?.wishlist) &&
+        toggleOffData.wishlist.length === 0 &&
+        toggleOnRes.status === 201 &&
+        toggleOnData?.wishlisted === true &&
+        Array.isArray(toggleOnData?.wishlist) &&
+        toggleOnData.wishlist.length === 1;
+
+      if (migrationOk && overviewOk && addBareOk && addNewOk && toggleOk) {
+        results.push({
+          test: 'Fresh-Database Wishlist Toggle & Undefined Array Resilience',
+          status: 'PASS',
+          message:
+            'Verified migrateLegacyState array normalization, overview normalized wishlist arrays, POST /patron/wishlist on bare customer + fresh patron with undefined auditLogs/loyaltyTransactions, and POST /patron/wishlist/toggle.'
+        });
+      } else {
+        results.push({
+          test: 'Fresh-Database Wishlist Toggle & Undefined Array Resilience',
+          status: 'FAIL',
+          message: `migration=${migrationOk}, overview=${overviewOk}, addBare=${addBareOk} (${addBareRes.status}), addNew=${addNewOk} (${addNewRes.status}), toggle=${toggleOk}`
+        });
+      }
+    } finally {
+      await new Promise<void>((resolve) => wlServer.close(() => resolve()));
+      (db as any).state = preStateClone;
+      if (preDbRaw !== null) fs.writeFileSync(dbFile, preDbRaw, 'utf-8');
+    }
+  } catch (e: any) {
+    results.push({
+      test: 'Fresh-Database Wishlist Toggle & Undefined Array Resilience',
+      status: 'FAIL',
+      message: e.message
+    });
+  }
+
+  // ZERO DEMO TRANSACTIONAL SEEDS ON FRESH BOOT & MASTER ADMIN SANDBOX RESET TEST
+  try {
+    const dbFile = path.resolve(process.cwd(), 'src/server/data/store_db.json');
+    const preDbRaw = fs.existsSync(dbFile) ? fs.readFileSync(dbFile, 'utf-8') : null;
+    const preStateClone = JSON.parse(JSON.stringify((db as any).state));
+
+    const resetApp = express();
+    resetApp.use(express.json());
+    resetApp.use('/api', apiRouter);
+    const resetServer = await new Promise<http.Server>((resolve) => {
+      const s = resetApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    const origIsConnected = mysqlAdapter.isConnected.bind(mysqlAdapter);
+    const origResetMysql = mysqlAdapter.resetTransactionalData.bind(mysqlAdapter);
+    const executedSql: string[] = [];
+
+    try {
+      const port = (resetServer.address() as any).port;
+
+      // 1. Fresh seed state has strictly empty transactional arrays and keeps config/admins/inventory intact
+      const freshSeed = (db as any).initializeSeedState();
+      const freshSeedCleanOk =
+        Array.isArray(freshSeed.orders) &&
+        freshSeed.orders.length === 0 &&
+        Array.isArray(freshSeed.gstInvoices) &&
+        freshSeed.gstInvoices.length === 0 &&
+        Array.isArray(freshSeed.gstCreditNotes) &&
+        freshSeed.gstCreditNotes.length === 0 &&
+        Array.isArray(freshSeed.warranties) &&
+        freshSeed.warranties.length === 0 &&
+        Array.isArray(freshSeed.careKitDispatches) &&
+        freshSeed.careKitDispatches.length === 0 &&
+        Array.isArray(freshSeed.carts) &&
+        freshSeed.carts.length === 0 &&
+        Array.isArray(freshSeed.hotStampingVectors) &&
+        freshSeed.hotStampingVectors.length === 0 &&
+        Array.isArray(freshSeed.config?.masterSuperAdmins) &&
+        freshSeed.config.masterSuperAdmins.length >= 2 &&
+        Array.isArray(freshSeed.inventory) &&
+        freshSeed.inventory.length > 0;
+
+      // 2. Seed sample transactional records so we can verify full atomic reset + sequence reset to 0001
+      const sampleOrder = await db.createOrderAsync({
+        customerId: 'cust_01_vip',
+        customerName: 'Vikramaditya Singhania',
+        customerEmail: 'vikram.singhania@heritagecrafts.in',
+        customerPhone: '+91 98201 12345',
+        status: 'PROCESSING',
+        currency: 'INR',
+        subtotal: 4200,
+        discountAmount: 0,
+        taxAmount: 756,
+        shippingFee: 0,
+        totalAmount: 4956,
+        paymentGateway: 'RAZORPAY',
+        paymentId: 'pay_sandbox_reset',
+        paymentStatus: 'PAID',
+        items: [
+          {
+            id: 'item_sb_1',
+            orderId: '',
+            productId: 'prod-m-belt-01',
+            productName: 'The Rajputana Bridle Belt',
+            sku: 'BVL-MEN-BLT-01',
+            category: 'men',
+            quantity: 1,
+            unitPrice: 4200,
+            leatherType: 'VEGETABLE_TANNED_HERITAGE',
+            customization: { monogramInitials: 'V.S', foilType: 'GOLD_FOIL', placement: 'Keeper' },
+            hsnCode: '4203',
+            gstRate: 0.18,
+            taxAmount: 756,
+            lineTotal: 4956
+          }
+        ],
+        shippingAddress: {
+          id: 'addr_sb_1',
+          customerId: 'cust_01_vip',
+          recipientName: 'Vikramaditya Singhania',
+          phone: '+91 98201 12345',
+          street: '42 Singhania Manor',
+          city: 'Mumbai',
+          state: 'Maharashtra',
+          pincode: '400026',
+          country: 'India',
+          isDefault: true,
+          addressType: 'SHIPPING'
+        },
+        billingAddress: {
+          id: 'addr_sb_1',
+          customerId: 'cust_01_vip',
+          recipientName: 'Vikramaditya Singhania',
+          phone: '+91 98201 12345',
+          street: '42 Singhania Manor',
+          city: 'Mumbai',
+          state: 'Maharashtra',
+          pincode: '400026',
+          country: 'India',
+          isDefault: true,
+          addressType: 'BILLING'
+        }
+      }, { skipStockDeduction: true });
+
+      db.saveCartState({
+        id: 'cart_sandbox_reset_1',
+        email: 'sandbox@test.in',
+        items: [],
+        subtotal: 0,
+        currency: 'INR',
+        isAbandoned: true,
+        recoveryStage: 'DETECTED',
+        recoveryAttempts: 0,
+        checkoutUrl: '/checkout',
+        lastActiveAt: new Date().toISOString()
+      });
+
+      const hadBeforeReset =
+        Boolean(sampleOrder.id) &&
+        db.getOrders().length > 0 &&
+        db.getInvoices().length > 0 &&
+        db.getWarranties().length > 0 &&
+        db.getCareKits().length > 0 &&
+        db.getCarts().length > 0 &&
+        db.getHotStampingVectors().length > 0;
+
+      // 3. RBAC check: guest (401) and non-master patron/staff (403) blocked
+      const guestResetRes = await fetch(`http://127.0.0.1:${port}/api/admin/reset-transactional-data`, {
+        method: 'POST'
+      });
+      const nonMasterJwt = signSessionJwt({
+        sub: 'uid_support_staff',
+        email: 'agent.nonmaster@bharatvarshcrafts.com',
+        name: 'Non-Master Staff',
+        role: 'SUPPORT_AGENT'
+      });
+      const nonMasterRes = await fetch(`http://127.0.0.1:${port}/api/admin/reset-transactional-data`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${nonMasterJwt}` }
+      });
+
+      // Mock MySQL pool connection to verify all 7 DELETE statements + bvl_app_state upsert execute atomically
+      (mysqlAdapter as any).isConnected = () => true;
+      const origPool = (mysqlAdapter as any).pool;
+      (mysqlAdapter as any).pool = {
+        getConnection: async () => ({
+          beginTransaction: async () => { executedSql.push('BEGIN'); },
+          query: async (sql: string) => { executedSql.push(sql.trim()); return [[], []]; },
+          commit: async () => { executedSql.push('COMMIT'); },
+          rollback: async () => { executedSql.push('ROLLBACK'); },
+          release: () => {}
+        })
+      };
+
+      const masterJwt = signSessionJwt({
+        sub: 'uid_master_sunil',
+        email: 'sunilchain@gmail.com',
+        name: 'Sunil Chainani',
+        role: 'STORE_MANAGER'
+      });
+      const masterRes = await fetch(`http://127.0.0.1:${port}/api/admin/reset-transactional-data`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${masterJwt}` }
+      });
+      const masterData: any = await masterRes.json();
+      (mysqlAdapter as any).pool = origPool;
+
+      const year = new Date().getFullYear();
+      const clearedStateOk =
+        masterRes.status === 200 &&
+        masterData?.success === true &&
+        db.getOrders().length === 0 &&
+        db.getInvoices().length === 0 &&
+        db.getCreditNotes().length === 0 &&
+        db.getWarranties().length === 0 &&
+        db.getCareKits().length === 0 &&
+        db.getCarts().length === 0 &&
+        db.getHotStampingVectors().length === 0 &&
+        masterData?.nextOrderNumber === `BVL-${year}-0001` &&
+        masterData?.nextInvoiceNumber === 'BVL/INV/26-27/0001' &&
+        masterData?.nextCreditNoteNumber === 'BVL/CN/26-27/0001' &&
+        db.getCatalog().products.length > 0 &&
+        db.getConfig().masterSuperAdmins.length >= 2;
+
+      const mysqlTablesClearedOk = [
+        'DELETE FROM bvl_gst_credit_notes',
+        'DELETE FROM bvl_gst_invoices',
+        'DELETE FROM bvl_warranties',
+        'DELETE FROM bvl_care_kits',
+        'DELETE FROM bvl_hot_stamping_vectors',
+        'DELETE FROM bvl_carts',
+        'DELETE FROM bvl_orders'
+      ].every((stmt) => executedSql.includes(stmt)) &&
+        executedSql.some((s) => s.includes('INSERT INTO bvl_app_state')) &&
+        executedSql.includes('COMMIT');
+
+      const settingsSrc = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/components/StoreManagementSettings.tsx'),
+        'utf-8'
+      );
+      const uiWiredOk =
+        settingsSrc.includes('/api/admin/reset-transactional-data') &&
+        settingsSrc.includes('Reset Sandbox Orders') &&
+        settingsSrc.includes('Confirm Permanent Reset');
+
+      if (
+        freshSeedCleanOk &&
+        hadBeforeReset &&
+        guestResetRes.status === 401 &&
+        nonMasterRes.status === 403 &&
+        clearedStateOk &&
+        mysqlTablesClearedOk &&
+        uiWiredOk
+      ) {
+        results.push({
+          test: 'Zero Demo Transactional Seeds on Fresh Boot & Master Admin Sandbox Reset',
+          status: 'PASS',
+          message: `Verified clean empty fresh-boot transactional arrays, 401/403 RBAC guards, atomic clearing across memory/disk/all 7 MySQL tables + bvl_app_state, sequence reset to ${masterData.nextOrderNumber} & ${masterData.nextInvoiceNumber}, and confirmation-guarded Store Management UI.`
+        });
+      } else {
+        results.push({
+          test: 'Zero Demo Transactional Seeds on Fresh Boot & Master Admin Sandbox Reset',
+          status: 'FAIL',
+          message: `freshSeed=${freshSeedCleanOk}, hadBefore=${hadBeforeReset}, guest=${guestResetRes.status}, nonMaster=${nonMasterRes.status}, cleared=${clearedStateOk}, mysql=${mysqlTablesClearedOk}, ui=${uiWiredOk}`
+        });
+      }
+    } finally {
+      (mysqlAdapter as any).isConnected = origIsConnected;
+      (mysqlAdapter as any).resetTransactionalData = origResetMysql;
+      await new Promise<void>((resolve) => resetServer.close(() => resolve()));
+      (db as any).state = preStateClone;
+      if (preDbRaw !== null) fs.writeFileSync(dbFile, preDbRaw, 'utf-8');
+    }
+  } catch (e: any) {
+    results.push({
+      test: 'Zero Demo Transactional Seeds on Fresh Boot & Master Admin Sandbox Reset',
+      status: 'FAIL',
+      message: e.message
+    });
+  }
+
+  // TEST: Structured Sequential SKU Generation (Category + Product Type -> BVL-<CAT>-<TYPE>-<NN>)
+  try {
+    const dbFile = path.resolve(process.cwd(), 'src/server/data/store_db.json');
+    const catalogFile = path.resolve(process.cwd(), 'src/server/catalog.json');
+    const preDbRaw = fs.existsSync(dbFile) ? fs.readFileSync(dbFile, 'utf-8') : null;
+    const preCatalogRaw = fs.existsSync(catalogFile) ? fs.readFileSync(catalogFile, 'utf-8') : null;
+    const preStateClone = structuredClone((db as any).state);
+    const preCatalogClone = structuredClone((db as any).catalogCache);
+
+    const skuApp = express();
+    skuApp.use(express.json());
+    skuApp.use('/api', apiRouter);
+    const skuServer = await new Promise<any>((resolve) => {
+      const s = skuApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const port = (skuServer.address() as any).port;
+
+    try {
+      const existingProducts = db.getCatalog().products;
+
+      // 1. Unit assertions for canonical Bharatvarsh Category + Product Type sequential SKUs
+      const menBeltNext = generateSequentialSku('men', 'Leather Belts', existingProducts);
+      const menWalNext = generateSequentialSku('men', 'Wallets', existingProducts);
+      const womPurseNext = generateSequentialSku('women', 'Purses', existingProducts);
+      const womToteFirst = generateSequentialSku('women', 'Tote Bags', existingProducts);
+      const trvBackNext = generateSequentialSku('travell', 'Backpacks', existingProducts);
+      const trvDuffleFirst = generateSequentialSku('travell', 'Duffle Bags', existingProducts);
+      const customTypeFirst = generateSequentialSku('bespoke', 'Leather Cigar Cases', existingProducts);
+      const skipReservedNext = generateSequentialSku('men', 'Wallets', existingProducts, {
+        extraReservedSkus: ['BVL-MEN-WAL-02']
+      });
+
+      const unitCodesOk =
+        getCategorySkuCode('travell') === 'TRV' &&
+        getProductTypeSkuCode('Leather Belts') === 'BLT' &&
+        menBeltNext === 'BVL-MEN-BLT-02' &&
+        menWalNext === 'BVL-MEN-WAL-02' &&
+        womPurseNext === 'BVL-WOM-PRS-02' &&
+        womToteFirst === 'BVL-WOM-TOT-01' &&
+        trvBackNext === 'BVL-TRV-BPK-02' &&
+        trvDuffleFirst === 'BVL-TRV-DFL-01' &&
+        customTypeFirst === 'BVL-BSP-CIG-01' &&
+        skipReservedNext === 'BVL-MEN-WAL-03';
+
+      // 2. Backend API auto-generates sequential SKU + colour variant prefix when sku is omitted
+      const adminJwt = signSessionJwt({
+        sub: 'uid_master_sunil',
+        email: 'sunilchain@gmail.com',
+        name: 'Sunil Chainani',
+        role: 'STORE_MANAGER'
+      });
+      const currentCatalog = structuredClone(db.getRawCatalog());
+      currentCatalog.products.push({
+        id: 'prod-auto-sku-test',
+        category: 'men',
+        productType: 'Wallets',
+        name: 'The Deccan Slim Card Wallet',
+        sku: '',
+        price: 4900,
+        currency: 'INR',
+        description: 'Auto SKU test wallet',
+        features: ['Full-grain leather'],
+        images: ['/assets/images/product_men_belt_wallet_1794461808951.jpg'],
+        image: '/assets/images/product_men_belt_wallet_1794461808951.jpg',
+        hsnCode: '4202',
+        solutionEngine: 'EVERYDAY_CARRY',
+        inStock: true,
+        colorVariants: [
+          {
+            id: 'var-auto-sku-cog',
+            variantSku: '',
+            colorName: 'Cognac Tan',
+            colorHex: '#8B4513',
+            puneStock: 5,
+            mumbaiStock: 5,
+            isDefault: true
+          }
+        ]
+      });
+
+      const saveRes = await fetch(`http://127.0.0.1:${port}/api/store-management/catalog`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+        body: JSON.stringify({ catalog: currentCatalog })
+      });
+      const saveJson: any = await saveRes.json();
+      const createdProd = (saveJson?.catalog?.products || []).find((p: any) => p.id === 'prod-auto-sku-test');
+      const backendAutoOk =
+        saveRes.status === 200 &&
+        createdProd?.sku === 'BVL-MEN-WAL-02' &&
+        createdProd?.colorVariants?.[0]?.variantSku === 'BVL-MEN-WAL-02-COG';
+
+      // 3. CatalogManager UI wiring check (no random BVL-NEW-, live auto-SKU wired)
+      const catalogMgrSrc = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/components/CatalogManager.tsx'),
+        'utf-8'
+      );
+      const uiWiredOk =
+        catalogMgrSrc.includes('generateSequentialSku') &&
+        catalogMgrSrc.includes('syncAutoSku') &&
+        catalogMgrSrc.includes('Auto-SKU') &&
+        !catalogMgrSrc.includes('BVL-NEW-');
+
+      if (unitCodesOk && backendAutoOk && uiWiredOk) {
+        results.push({
+          test: 'Structured Sequential SKU Generation (Category + Product Type)',
+          status: 'PASS',
+          message: `Verified BVL-<CAT>-<TYPE>-<NN> rules (${menBeltNext}, ${womToteFirst}, ${trvDuffleFirst}, ${customTypeFirst}), collision skipping (${skipReservedNext}), backend auto-SKU + variant sync (${createdProd.sku} / ${createdProd.colorVariants[0].variantSku}), and CatalogManager live UI wiring.`
+        });
+      } else {
+        results.push({
+          test: 'Structured Sequential SKU Generation (Category + Product Type)',
+          status: 'FAIL',
+          message: `unitCodesOk=${unitCodesOk} (${menBeltNext}/${menWalNext}/${womToteFirst}/${customTypeFirst}/${skipReservedNext}), backendAutoOk=${backendAutoOk} (${saveRes.status}/${createdProd?.sku}/${createdProd?.colorVariants?.[0]?.variantSku}), uiWiredOk=${uiWiredOk}`
+        });
+      }
+    } finally {
+      await new Promise<void>((resolve) => skuServer.close(() => resolve()));
+      (db as any).state = preStateClone;
+      (db as any).catalogCache = preCatalogClone;
+      if (preDbRaw !== null) fs.writeFileSync(dbFile, preDbRaw, 'utf-8');
+      if (preCatalogRaw !== null) fs.writeFileSync(catalogFile, preCatalogRaw, 'utf-8');
+    }
+  } catch (e: any) {
+    results.push({
+      test: 'Structured Sequential SKU Generation (Category + Product Type)',
+      status: 'FAIL',
+      message: e.message
+    });
+  }
+
+  // TEST: GST Compliance & Accounting (Buyer GSTIN Checksum, 6-Column Credit Note Parity, Monthly GSTR-1 Excel/CSV Export)
+  try {
+    const dbFile = path.resolve(process.cwd(), 'src/server/data/store_db.json');
+    const preDbRaw = fs.existsSync(dbFile) ? fs.readFileSync(dbFile, 'utf-8') : null;
+    const preStateClone = structuredClone((db as any).state);
+
+    const gstApp = express();
+    gstApp.use(express.json());
+    gstApp.use('/api', apiRouter);
+    const gstServer = await new Promise<any>((resolve) => {
+      const s = gstApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const port = (gstServer.address() as any).port;
+
+    try {
+      // 1. Unit verification of Mod-36 GSTIN checksum & Indian checkout fields validation
+      const mhPrefix = '27AAACB1234F1Z';
+      const mhValidGstin = `${mhPrefix}${computeGstinCheckDigit(mhPrefix)}`;
+      const kaPrefix = '29AABCT1332L1Z';
+      const kaValidGstin = `${kaPrefix}${computeGstinCheckDigit(kaPrefix)}`;
+      const badChecksumGstin = `${mhPrefix}${mhValidGstin.endsWith('0') ? '1' : '0'}`;
+
+      const validMhCheck = validateIndianGstin(mhValidGstin);
+      const validKaCheck = validateIndianGstin(kaValidGstin);
+      const badChecksumCheck = validateIndianGstin(badChecksumGstin);
+      const badStateCheck = validateIndianGstin('99AAACB1234F1Z5');
+      const missingCompanyValidation = validateIndianCheckoutFields({
+        fullName: 'Vikram Deshmukh',
+        email: 'vikram@deshmukh-holdings.in',
+        phone: '+91 9822011223',
+        street: '14 Koregaon Park Lane 5',
+        city: 'Pune',
+        state: 'Maharashtra',
+        pincode: '411001',
+        buyerGstin: mhValidGstin,
+        buyerCompanyName: ''
+      });
+
+      const gstinValidationOk =
+        validMhCheck.valid &&
+        validMhCheck.stateCode === '27' &&
+        validMhCheck.stateName === 'Maharashtra' &&
+        validKaCheck.valid &&
+        validKaCheck.stateCode === '29' &&
+        validKaCheck.stateName === 'Karnataka' &&
+        !badChecksumCheck.valid &&
+        !badStateCheck.valid &&
+        !missingCompanyValidation.valid &&
+        Boolean(missingCompanyValidation.errors.buyerCompanyName);
+
+      // 2. Reject invalid GSTIN checksum at POST /api/checkout/place-order (HTTP 400)
+      const catalogProducts = db.getCatalog().products;
+      const sampleProd = catalogProducts.find((p: any) => p.sku === 'BVL-MEN-BLT-01') || catalogProducts[0];
+
+      const invalidGstinOrderRes = await fetch(`http://127.0.0.1:${port}/api/checkout/place-order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Vikram Deshmukh',
+          customerEmail: 'vikram@deshmukh-holdings.in',
+          customerPhone: '+91 9822011223',
+          shippingAddress: {
+            street: '14 Koregaon Park Lane 5',
+            city: 'Pune',
+            state: 'Maharashtra',
+            pincode: '411001',
+            country: 'India'
+          },
+          buyerCompanyName: 'Deshmukh Holdings Pvt Ltd',
+          buyerGstin: badChecksumGstin,
+          paymentGateway: 'RAZORPAY',
+          items: [
+            {
+              productId: sampleProd.id,
+              productName: sampleProd.name,
+              sku: sampleProd.sku,
+              category: sampleProd.category,
+              quantity: 1,
+              unitPrice: sampleProd.price
+            }
+          ]
+        })
+      });
+      const invalidGstinRejected = invalidGstinOrderRes.status === 400;
+
+      // 3. Place a B2B intra-state (Maharashtra -> CGST+SGST) order with valid GSTIN
+      const b2bOrderRes = await fetch(`http://127.0.0.1:${port}/api/checkout/place-order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Vikram Deshmukh',
+          customerEmail: 'vikram@deshmukh-holdings.in',
+          customerPhone: '+91 9822011223',
+          shippingAddress: {
+            street: '14 Koregaon Park Lane 5',
+            city: 'Pune',
+            state: 'Maharashtra',
+            pincode: '411001',
+            country: 'India'
+          },
+          buyerCompanyName: 'Deshmukh Holdings Pvt Ltd',
+          buyerGstin: mhValidGstin,
+          paymentGateway: 'RAZORPAY',
+          items: [
+            {
+              productId: sampleProd.id,
+              productName: sampleProd.name,
+              sku: sampleProd.sku,
+              category: sampleProd.category,
+              quantity: 2,
+              unitPrice: sampleProd.price
+            }
+          ]
+        })
+      });
+      const b2bOrderJson: any = await b2bOrderRes.json();
+      const b2bOrder = b2bOrderJson?.order;
+      const b2bInvoice = b2bOrder
+        ? db.getInvoices().find((inv) => inv.orderId === b2bOrder.id)
+        : undefined;
+
+      // 4. Place a B2C inter-state (Karnataka -> IGST) order without GSTIN
+      const b2cOrderRes = await fetch(`http://127.0.0.1:${port}/api/checkout/place-order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Ananya Rao',
+          customerEmail: 'ananya.rao@example.in',
+          customerPhone: '+91 9845011223',
+          shippingAddress: {
+            street: '22 Indiranagar 100ft Rd',
+            city: 'Bengaluru',
+            state: 'Karnataka',
+            pincode: '560038',
+            country: 'India'
+          },
+          paymentGateway: 'RAZORPAY',
+          items: [
+            {
+              productId: sampleProd.id,
+              productName: sampleProd.name,
+              sku: sampleProd.sku,
+              category: sampleProd.category,
+              quantity: 1,
+              unitPrice: sampleProd.price
+            }
+          ]
+        })
+      });
+      const b2cOrderJson: any = await b2cOrderRes.json();
+      const b2cOrder = b2cOrderJson?.order;
+      const b2cInvoice = b2cOrder
+        ? db.getInvoices().find((inv) => inv.orderId === b2cOrder.id)
+        : undefined;
+
+      // Verify Tax Invoice HTML & PDF render Buyer Company + GSTIN + ITC badge
+      const storeCfg = db.getConfig();
+      const taxHtml = b2bInvoice ? renderTaxInvoiceHtml(b2bInvoice, b2bOrder, storeCfg) : '';
+      const taxPdfText = b2bInvoice ? renderTaxInvoicePdf(b2bInvoice, b2bOrder, storeCfg).toString('latin1') : '';
+      const b2bInvoiceOk =
+        b2bOrderRes.status === 201 &&
+        b2cOrderRes.status === 201 &&
+        b2bOrder?.buyerCompanyName === 'Deshmukh Holdings Pvt Ltd' &&
+        b2bOrder?.buyerGstin === mhValidGstin &&
+        b2bInvoice?.buyerCompanyName === 'Deshmukh Holdings Pvt Ltd' &&
+        b2bInvoice?.customerGstin === mhValidGstin &&
+        !b2cInvoice?.customerGstin &&
+        (b2cInvoice?.igstAmount || 0) > 0 &&
+        (b2bInvoice?.cgstAmount || 0) > 0 &&
+        (b2bInvoice?.sgstAmount || 0) > 0 &&
+        taxHtml.includes('Deshmukh Holdings Pvt Ltd') &&
+        taxHtml.includes(mhValidGstin) &&
+        taxHtml.includes('Input Tax Credit') &&
+        taxPdfText.includes('%PDF-1.4') &&
+        taxPdfText.includes(mhValidGstin) &&
+        taxPdfText.includes('Deshmukh Holdings Pvt Ltd');
+
+      // 5. Issue a Credit Note on the B2B invoice via RMA and verify 6-column tabular Credit Note HTML & PDF parity
+      const adminJwt = signSessionJwt({
+        sub: 'uid_master_sunil',
+        email: 'sunilchain@gmail.com',
+        name: 'Sunil Chainani',
+        role: 'STORE_MANAGER'
+      });
+      const rmaRes = await fetch(`http://127.0.0.1:${port}/api/erp/rma/process`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+        body: JSON.stringify({
+          orderId: b2bOrder.id,
+          customerId: b2bOrder.customerId,
+          reason: 'Corporate colour exchange return',
+          restockInWarehouse: true
+        })
+      });
+      const rmaJson: any = await rmaRes.json();
+      const creditNote = rmaJson?.creditNote;
+
+      const cnHtml = creditNote ? renderCreditNoteHtml(creditNote, b2bInvoice, b2bOrder, storeCfg) : '';
+      const cnPdfBuf = creditNote ? renderCreditNotePdf(creditNote, b2bInvoice, b2bOrder, storeCfg) : Buffer.alloc(0);
+      const cnPdfText = cnPdfBuf.toString('latin1');
+
+      const creditNoteParityOk =
+        rmaRes.status === 200 &&
+        Boolean(creditNote?.creditNoteNumber) &&
+        cnHtml.includes('Particular &amp; Original Supply Reference') &&
+        cnHtml.includes('Qty') &&
+        cnHtml.includes('Rate') &&
+        cnHtml.includes('Taxable Reversed') &&
+        cnHtml.includes('Tax Reversed') &&
+        cnHtml.includes('Credit Total') &&
+        cnHtml.includes('Deshmukh Holdings Pvt Ltd') &&
+        cnHtml.includes(mhValidGstin) &&
+        cnHtml.includes('Section 34') &&
+        Boolean(b2bInvoice) &&
+        cnHtml.includes(b2bInvoice!.invoiceNumber) &&
+        cnPdfText.includes('%PDF-1.4') &&
+        cnPdfText.includes(' re f') &&
+        cnPdfText.includes(' re S') &&
+        cnPdfText.includes('Particular & Original Supply Reference') &&
+        cnPdfText.includes('Section 34') &&
+        cnPdfText.includes(mhValidGstin);
+
+      // 6. Verify Monthly GSTR-1 Summary, Multi-Sheet Excel (.xlsx), CSV Tally Register, and RBAC
+      const period = getIstYearMonth(b2bInvoice?.invoiceDate);
+      const unauthExportRes = await fetch(
+        `http://127.0.0.1:${port}/api/admin/reports/gstr1-export?month=${period}&format=xlsx`
+      );
+      const summaryRes = await fetch(
+        `http://127.0.0.1:${port}/api/admin/reports/gstr1-summary?month=${period}`,
+        { headers: { Authorization: `Bearer ${adminJwt}` } }
+      );
+      const summaryJson: any = await summaryRes.json();
+
+      const xlsxRes = await fetch(
+        `http://127.0.0.1:${port}/api/admin/reports/gstr1-export?month=${period}&format=xlsx`,
+        { headers: { Authorization: `Bearer ${adminJwt}` } }
+      );
+      const xlsxBuf = Buffer.from(await xlsxRes.arrayBuffer());
+      const wb = XLSX.read(xlsxBuf, { type: 'buffer' });
+      const expectedSheets = [
+        'GSTR1_Summary',
+        'B2B_Invoices',
+        'B2C_Invoices',
+        'B2CS_State_Summary',
+        'Credit_Notes_CDNR_CDNUR',
+        'HSN_Summary',
+        'Tally_Sales_Register'
+      ];
+      const allSheetsPresent = expectedSheets.every((name) => wb.SheetNames.includes(name));
+      const b2bRows: any[] = XLSX.utils.sheet_to_json(wb.Sheets['B2B_Invoices'] || {});
+      const b2cRows: any[] = XLSX.utils.sheet_to_json(wb.Sheets['B2C_Invoices'] || {});
+      const cnRows: any[] = XLSX.utils.sheet_to_json(wb.Sheets['Credit_Notes_CDNR_CDNUR'] || {});
+      const hsnRows: any[] = XLSX.utils.sheet_to_json(wb.Sheets['HSN_Summary'] || {});
+      const tallyRows: any[] = XLSX.utils.sheet_to_json(wb.Sheets['Tally_Sales_Register'] || {});
+
+      const csvRes = await fetch(
+        `http://127.0.0.1:${port}/api/admin/reports/gstr1-export?month=${period}&format=csv`,
+        { headers: { Authorization: `Bearer ${adminJwt}` } }
+      );
+      const csvText = await csvRes.text();
+
+      const gstr1ExportOk =
+        unauthExportRes.status === 401 &&
+        summaryRes.status === 200 &&
+        summaryJson?.summary?.b2bCount >= 1 &&
+        summaryJson?.summary?.b2cCount >= 1 &&
+        summaryJson?.summary?.creditNoteCount >= 1 &&
+        summaryJson?.summary?.cdnrCount >= 1 &&
+        xlsxRes.status === 200 &&
+        allSheetsPresent &&
+        b2bRows.some((r) => r['GSTIN/UIN of Recipient'] === mhValidGstin) &&
+        b2cRows.some((r) => r['Invoice Number'] === b2cInvoice?.invoiceNumber) &&
+        cnRows.some(
+          (r) =>
+            r['Note Number'] === creditNote.creditNoteNumber &&
+            r['Note Category'] === 'CDNR (B2B)'
+        ) &&
+        hsnRows.length >= 1 &&
+        tallyRows.length >= 3 &&
+        csvRes.status === 200 &&
+        csvText.includes(mhValidGstin) &&
+        csvText.includes(creditNote.creditNoteNumber) &&
+        csvText.includes('Credit Note');
+
+      if (gstinValidationOk && invalidGstinRejected && b2bInvoiceOk && creditNoteParityOk && gstr1ExportOk) {
+        results.push({
+          test: 'GST Compliance & Accounting (Buyer GSTIN Checksum, 6-Column Credit Note & GSTR-1 Export)',
+          status: 'PASS',
+          message: `Verified Mod-36 GSTIN validation (${mhValidGstin}), B2B checkout & Tax Invoice ITC rendering, 6-column tabular Credit Note HTML/PDF parity (${creditNote.creditNoteNumber}), and 7-sheet Monthly GSTR-1 Excel + Tally CSV export for ${period}.`
+        });
+      } else {
+        results.push({
+          test: 'GST Compliance & Accounting (Buyer GSTIN Checksum, 6-Column Credit Note & GSTR-1 Export)',
+          status: 'FAIL',
+          message: `gstinValidationOk=${gstinValidationOk}, invalidGstinRejected=${invalidGstinRejected}, b2bInvoiceOk=${b2bInvoiceOk}, creditNoteParityOk=${creditNoteParityOk}, gstr1ExportOk=${gstr1ExportOk} (sheets=${wb.SheetNames.join(',')}, rma=${rmaRes.status})`
+        });
+      }
+    } finally {
+      await new Promise<void>((resolve) => gstServer.close(() => resolve()));
+      (db as any).state = preStateClone;
+      if (preDbRaw !== null) fs.writeFileSync(dbFile, preDbRaw, 'utf-8');
+    }
+  } catch (e: any) {
+    results.push({
+      test: 'GST Compliance & Accounting (Buyer GSTIN Checksum, 6-Column Credit Note & GSTR-1 Export)',
+      status: 'FAIL',
+      message: e.message
+    });
+  }
+
+  // TEST: Catalogue & Operations Efficiency (Bulk Excel/CSV Import-Export, Variant Low-Stock Alerts & Monogram Production Sheet)
+  try {
+    const dbFile = path.resolve(process.cwd(), 'src/server/data/store_db.json');
+    const catalogFile = path.resolve(process.cwd(), 'src/server/catalog.json');
+    const preDbRaw = fs.existsSync(dbFile) ? fs.readFileSync(dbFile, 'utf-8') : null;
+    const preCatalogRaw = fs.existsSync(catalogFile) ? fs.readFileSync(catalogFile, 'utf-8') : null;
+    const preStateClone = structuredClone((db as any).state);
+    const preCatalogClone = structuredClone((db as any).catalogCache);
+    resetLowStockAlertCooldownForTests();
+
+    const opsApp = express();
+    opsApp.use(express.json({ limit: '15mb' }));
+    opsApp.use('/api', apiRouter);
+    const opsServer = await new Promise<any>((resolve) => {
+      const s = opsApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const port = (opsServer.address() as any).port;
+
+    try {
+      const adminJwt = signSessionJwt({
+        sub: 'uid_master_sunil',
+        email: 'sunilchain@gmail.com',
+        name: 'Sunil Chainani',
+        role: 'STORE_MANAGER'
+      });
+      const patronJwt = signSessionJwt({
+        sub: 'uid_patron_ops_test',
+        email: 'patron.ops@example.in',
+        name: 'Patron Ops',
+        role: 'PATRON'
+      });
+
+      // 1. RBAC + Bulk Catalogue Export (.xlsx & .csv)
+      const unauthExport = await fetch(`http://127.0.0.1:${port}/api/store-management/catalog/export?format=xlsx`);
+      const patronExport = await fetch(`http://127.0.0.1:${port}/api/store-management/catalog/export?format=xlsx`, {
+        headers: { Authorization: `Bearer ${patronJwt}` }
+      });
+      const exportXlsxRes = await fetch(`http://127.0.0.1:${port}/api/store-management/catalog/export?format=xlsx`, {
+        headers: { Authorization: `Bearer ${adminJwt}` }
+      });
+      const exportXlsxBuf = Buffer.from(await exportXlsxRes.arrayBuffer());
+      const wb = XLSX.read(exportXlsxBuf, { type: 'buffer' });
+      const exportedRows: any[] = XLSX.utils.sheet_to_json(wb.Sheets['Catalogue_Inventory'] || {});
+
+      const exportCsvRes = await fetch(`http://127.0.0.1:${port}/api/store-management/catalog/export?format=csv`, {
+        headers: { Authorization: `Bearer ${adminJwt}` }
+      });
+      const exportCsvText = await exportCsvRes.text();
+
+      const bulkExportOk =
+        unauthExport.status === 401 &&
+        patronExport.status === 403 &&
+        exportXlsxRes.status === 200 &&
+        wb.SheetNames.includes('Catalogue_Inventory') &&
+        wb.SheetNames.includes('Import_Instructions') &&
+        exportedRows.length >= 1 &&
+        exportCsvRes.status === 200 &&
+        exportCsvText.includes('Warranty Option') &&
+        exportCsvText.includes('Pune Stock');
+
+      // 2. Bulk Catalogue Dry-Run + Commit Import (updates price, offer price, warranty, stock -> triggers low-stock variant)
+      const targetRow = structuredClone(exportedRows[0]);
+      const originalSku = String(targetRow['SKU']);
+      const originalVariantSku = String(targetRow['Variant SKU'] || '');
+      const nextPrice = Number(targetRow['MRP / Price (INR)']) + 500;
+      const nextOffer = nextPrice - 300;
+      targetRow['MRP / Price (INR)'] = nextPrice;
+      targetRow['Offer Price (INR)'] = nextOffer;
+      targetRow['Warranty Option'] = '5-Year Heirloom Leather & Hardware Warranty';
+      targetRow['Pune Stock'] = 1;
+      targetRow['Mumbai Stock'] = 0;
+      targetRow['Safety Stock'] = 10;
+
+      const importWb = XLSX.utils.book_new();
+      const importWs = XLSX.utils.json_to_sheet([targetRow]);
+      XLSX.utils.book_append_sheet(importWb, importWs, 'Catalogue_Inventory');
+      const importBuf = XLSX.write(importWb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+      const fileBase64 = importBuf.toString('base64');
+
+      const dryRunRes = await fetch(`http://127.0.0.1:${port}/api/store-management/catalog/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+        body: JSON.stringify({ fileBase64, filename: 'bulk-update.xlsx', dryRun: true })
+      });
+      const dryRunJson: any = await dryRunRes.json();
+
+      const commitRes = await fetch(`http://127.0.0.1:${port}/api/store-management/catalog/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+        body: JSON.stringify({ fileBase64, filename: 'bulk-update.xlsx', dryRun: false })
+      });
+      const commitJson: any = await commitRes.json();
+
+      const updatedProd = db.getCatalog().products.find((p: any) => p.sku === originalSku);
+      const updatedInv = db.getInventory().find((i) => i.sku === originalSku);
+      const updatedVar = originalVariantSku
+        ? updatedProd?.colorVariants?.find((v: any) => v.variantSku === originalVariantSku)
+        : undefined;
+
+      const bulkImportOk =
+        dryRunRes.status === 200 &&
+        dryRunJson?.result?.dryRun === true &&
+        dryRunJson?.result?.productsUpdated === 1 &&
+        commitRes.status === 200 &&
+        commitJson?.result?.dryRun === false &&
+        updatedProd?.price === nextPrice &&
+        updatedProd?.offerPrice === nextOffer &&
+        updatedProd?.warrantyOption === '5-Year Heirloom Leather & Hardware Warranty' &&
+        updatedInv?.safetyStock === 10 &&
+        (originalVariantSku ? updatedVar?.puneStock === 1 && updatedVar?.mumbaiStock === 0 : true);
+
+      // 3. Variant-Level Low-Stock Alert Detection + Manual Store Manager Email Alert Dispatch
+      const invRes = await fetch(`http://127.0.0.1:${port}/api/erp/inventory`, {
+        headers: { Authorization: `Bearer ${adminJwt}` }
+      });
+      const invJson: any = await invRes.json();
+      const lowVariants = invJson?.lowStockAlerts?.lowStockVariants || [];
+      const variantFlagged = originalVariantSku
+        ? lowVariants.some((v: any) => v.variantSku === originalVariantSku && v.totalStock === 1)
+        : (invJson?.lowStockAlerts?.lowStockSkus || []).some((s: any) => s.sku === originalSku);
+
+      const notifyRes = await fetch(`http://127.0.0.1:${port}/api/erp/inventory/notify-low-stock`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` }
+      });
+      const notifyJson: any = await notifyRes.json();
+      const lowStockAlertOk =
+        invRes.status === 200 &&
+        variantFlagged &&
+        notifyRes.status === 200 &&
+        notifyJson?.sent === true &&
+        Array.isArray(notifyJson?.recipients) &&
+        notifyJson.recipients.includes('sunilchain@gmail.com');
+
+      // 4. Bespoke Monogram Production Sheet Export (JSON queue + HTML + Binary PDF + RBAC)
+      const monogramProd = db.getCatalog().products[0];
+      const monogramVar = monogramProd.colorVariants?.[0];
+      const monoOrderRes = await fetch(`http://127.0.0.1:${port}/api/checkout/place-order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Aarav Kulkarni',
+          customerEmail: 'aarav.kulkarni@example.in',
+          customerPhone: '+91 9823011223',
+          shippingAddress: {
+            street: '7 Prabhat Road, Deccan',
+            city: 'Pune',
+            state: 'Maharashtra',
+            pincode: '411004',
+            country: 'India'
+          },
+          paymentGateway: 'RAZORPAY',
+          items: [
+            {
+              productId: monogramProd.id,
+              productName: monogramProd.name,
+              sku: monogramProd.sku,
+              variantId: monogramVar?.id,
+              variantSku: monogramVar?.variantSku,
+              colorName: monogramVar?.colorName,
+              colorHex: monogramVar?.colorHex,
+              category: monogramProd.category,
+              quantity: 1,
+              unitPrice: monogramProd.price,
+              customization: {
+                monogramInitials: 'A.K.',
+                foilType: 'GOLD_FOIL',
+                placement: 'Lower Right Front'
+              }
+            }
+          ]
+        })
+      });
+      const monoOrderJson: any = await monoOrderRes.json();
+      const monoOrderNum = monoOrderJson?.order?.orderNumber || '';
+
+      const unauthSheet = await fetch(`http://127.0.0.1:${port}/api/erp/monograms/production-sheet?format=pdf`);
+      const patronSheet = await fetch(`http://127.0.0.1:${port}/api/erp/monograms/production-sheet?format=pdf`, {
+        headers: { Authorization: `Bearer ${patronJwt}` }
+      });
+      const monoQueueRes = await fetch(`http://127.0.0.1:${port}/api/erp/monograms?date=all&status=pending`, {
+        headers: { Authorization: `Bearer ${adminJwt}` }
+      });
+      const monoQueueJson: any = await monoQueueRes.json();
+
+      const monoHtmlRes = await fetch(
+        `http://127.0.0.1:${port}/api/erp/monograms/production-sheet?date=all&status=pending&format=html`,
+        { headers: { Authorization: `Bearer ${adminJwt}` } }
+      );
+      const monoHtml = await monoHtmlRes.text();
+
+      const monoPdfRes = await fetch(
+        `http://127.0.0.1:${port}/api/erp/monograms/production-sheet?date=all&status=pending&format=pdf`,
+        { headers: { Authorization: `Bearer ${adminJwt}` } }
+      );
+      const monoPdfText = Buffer.from(await monoPdfRes.arrayBuffer()).toString('latin1');
+
+      const monogramSheetOk =
+        monoOrderRes.status === 201 &&
+        unauthSheet.status === 401 &&
+        patronSheet.status === 403 &&
+        monoQueueRes.status === 200 &&
+        monoQueueJson?.jobs?.some((j: any) => j.orderNumber === monoOrderNum && j.monogramText === 'A.K.' && j.foilStyle === 'GOLD_FOIL') &&
+        monoHtmlRes.status === 200 &&
+        monoHtml.includes('A.K.') &&
+        monoHtml.includes('24K Gold Foil') &&
+        monoHtml.includes('Lower Right Front') &&
+        monoHtml.includes(monoOrderNum) &&
+        monoPdfRes.status === 200 &&
+        monoPdfText.includes('%PDF-1.4') &&
+        monoPdfText.includes('BESPOKE MONOGRAM') &&
+        monoPdfText.includes('A.K.') &&
+        monoPdfText.includes(monoOrderNum);
+
+      if (bulkExportOk && bulkImportOk && lowStockAlertOk && monogramSheetOk) {
+        results.push({
+          test: 'Catalogue & Operations Efficiency (Bulk Excel/CSV Sync, Variant Low-Stock Alerts & Monogram Sheet PDF)',
+          status: 'PASS',
+          message: `Verified Bulk Catalogue .xlsx/.csv export & dry-run/commit import (${originalSku}), variant low-stock detection & Store Manager email dispatch, and Bespoke Monogram Production Sheet PDF/HTML (${monoOrderNum}, A.K., 24K Gold Foil).`
+        });
+      } else {
+        results.push({
+          test: 'Catalogue & Operations Efficiency (Bulk Excel/CSV Sync, Variant Low-Stock Alerts & Monogram Sheet PDF)',
+          status: 'FAIL',
+          message: `bulkExportOk=${bulkExportOk}, bulkImportOk=${bulkImportOk}, lowStockAlertOk=${lowStockAlertOk}, monogramSheetOk=${monogramSheetOk} (monoOrder=${monoOrderRes.status})`
+        });
+      }
+    } finally {
+      await new Promise<void>((resolve) => opsServer.close(() => resolve()));
+      (db as any).state = preStateClone;
+      (db as any).catalogCache = preCatalogClone;
+      if (preDbRaw !== null) fs.writeFileSync(dbFile, preDbRaw, 'utf-8');
+      if (preCatalogRaw !== null) fs.writeFileSync(catalogFile, preCatalogRaw, 'utf-8');
+      resetLowStockAlertCooldownForTests();
+    }
+  } catch (e: any) {
+    results.push({
+      test: 'Catalogue & Operations Efficiency (Bulk Excel/CSV Sync, Variant Low-Stock Alerts & Monogram Sheet PDF)',
+      status: 'FAIL',
+      message: e.message
+    });
+  }
+
+  // TEST 102: Storefront & Patron Conversion (Guest Order Tracking, Verified Reviews + Moderation & Back-in-Stock Alerts)
+  try {
+    const dbFile = path.resolve(process.cwd(), 'src/server/data/store_db.json');
+    const catalogFile = path.resolve(process.cwd(), 'src/data/catalog.json');
+    const preDbRaw = fs.existsSync(dbFile) ? fs.readFileSync(dbFile, 'utf-8') : null;
+    const preCatalogRaw = fs.existsSync(catalogFile) ? fs.readFileSync(catalogFile, 'utf-8') : null;
+    const preStateClone = JSON.parse(JSON.stringify((db as any).state));
+    const preCatalogClone = JSON.parse(JSON.stringify((db as any).catalogCache));
+
+    const convApp = express();
+    convApp.use(express.json({ limit: '10mb' }));
+    convApp.use('/api', apiRouter);
+    const convServer = await new Promise<http.Server>((resolve) => {
+      const s = convApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    const uploadedTestFiles: string[] = [];
+
+    try {
+      const port = (convServer.address() as any).port;
+      const adminJwt = signSessionJwt({
+        sub: 'admin_conv_test',
+        email: 'sunilchain@gmail.com',
+        name: 'Sunil Master Admin',
+        role: 'STORE_MANAGER'
+      });
+      const patronJwt = signSessionJwt({
+        sub: 'patron_conv_test',
+        email: 'meera.joshi@example.in',
+        name: 'Meera Joshi',
+        role: 'PATRON'
+      });
+
+      const testProd = db.getCatalog().products[0];
+      const testVar = testProd.colorVariants?.[0];
+
+      // 1. Place order & verify Guest Order Tracking (Email + Phone + Anti-Enumeration + PII Masking)
+      const orderRes = await fetch(`http://127.0.0.1:${port}/api/checkout/place-order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Meera Joshi',
+          customerEmail: 'meera.joshi@example.in',
+          customerPhone: '+91 9823099887',
+          shippingAddress: {
+            street: '42 Secret Street Lane, Shivajinagar',
+            city: 'Pune',
+            state: 'Maharashtra',
+            pincode: '411005',
+            country: 'India'
+          },
+          paymentGateway: 'RAZORPAY',
+          items: [
+            {
+              productId: testProd.id,
+              productName: testProd.name,
+              sku: testProd.sku,
+              variantId: testVar?.id,
+              variantSku: testVar?.variantSku,
+              colorName: testVar?.colorName,
+              colorHex: testVar?.colorHex,
+              category: testProd.category,
+              quantity: 1,
+              unitPrice: testProd.price
+            }
+          ]
+        })
+      });
+      const orderJson: any = await orderRes.json();
+      const placedOrderId = orderJson?.order?.id;
+      const placedOrderNum = orderJson?.order?.orderNumber;
+
+      const trackEmailRes = await fetch(`http://127.0.0.1:${port}/api/orders/track`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderNumber: placedOrderNum, contact: 'meera.joshi@example.in' })
+      });
+      const trackEmailRaw = await trackEmailRes.text();
+      const trackEmailJson: any = JSON.parse(trackEmailRaw);
+
+      const trackPhoneRes = await fetch(`http://127.0.0.1:${port}/api/orders/track`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderNumber: placedOrderNum, contact: '9823099887' })
+      });
+      const trackWrongContactRes = await fetch(`http://127.0.0.1:${port}/api/orders/track`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderNumber: placedOrderNum, contact: 'other@example.in' })
+      });
+      const trackWrongContactJson: any = await trackWrongContactRes.json();
+      const trackUnknownOrderRes = await fetch(`http://127.0.0.1:${port}/api/orders/track`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderNumber: 'BVL-9999-9999', contact: 'other@example.in' })
+      });
+      const trackUnknownOrderJson: any = await trackUnknownOrderRes.json();
+
+      const guestTrackingOk =
+        orderRes.status === 201 &&
+        trackEmailRes.status === 200 &&
+        trackEmailJson?.tracking?.orderNumber === placedOrderNum &&
+        trackEmailJson?.tracking?.patronFirstName === 'Meera' &&
+        trackEmailJson?.tracking?.destinationCity === 'Pune' &&
+        trackEmailJson?.tracking?.milestones?.length === 4 &&
+        !trackEmailRaw.includes('42 Secret Street Lane') &&
+        trackPhoneRes.status === 200 &&
+        trackWrongContactRes.status === 404 &&
+        trackUnknownOrderRes.status === 404 &&
+        trackWrongContactJson?.error === trackUnknownOrderJson?.error;
+
+      // 2. Verified Patron Reviews, Patina Photo Upload & Staff Moderation
+      const preDeliverEligRes = await fetch(
+        `http://127.0.0.1:${port}/api/reviews/eligibility?productId=${encodeURIComponent(testProd.id)}`,
+        { headers: { Authorization: `Bearer ${patronJwt}` } }
+      );
+      const preDeliverElig: any = await preDeliverEligRes.json();
+      const preDeliverSubmitRes = await fetch(`http://127.0.0.1:${port}/api/reviews`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${patronJwt}` },
+        body: JSON.stringify({
+          productId: testProd.id,
+          rating: 5,
+          title: 'Early attempt',
+          comment: 'Trying to submit before delivery should be blocked.'
+        })
+      });
+
+      // Mark order DELIVERED via ERP endpoint
+      const deliverRes = await fetch(
+        `http://127.0.0.1:${port}/api/erp/orders/${encodeURIComponent(placedOrderId)}/status`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+          body: JSON.stringify({ status: 'DELIVERED' })
+        }
+      );
+
+      const postDeliverEligRes = await fetch(
+        `http://127.0.0.1:${port}/api/reviews/eligibility?productId=${encodeURIComponent(testProd.id)}`,
+        { headers: { Authorization: `Bearer ${patronJwt}` } }
+      );
+      const postDeliverElig: any = await postDeliverEligRes.json();
+
+      // Reject forged non-image bytes on patina upload; accept valid 1x1 PNG
+      const forgedUploadRes = await fetch(`http://127.0.0.1:${port}/api/reviews/upload-photo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${patronJwt}` },
+        body: JSON.stringify({
+          dataUrl: `data:image/png;base64,${Buffer.from('not-a-real-png-payload').toString('base64')}`,
+          filename: 'fake.png'
+        })
+      });
+      const tinyPngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+      const validUploadRes = await fetch(`http://127.0.0.1:${port}/api/reviews/upload-photo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${patronJwt}` },
+        body: JSON.stringify({
+          dataUrl: `data:image/png;base64,${tinyPngBase64}`,
+          filename: 'my-patina.png'
+        })
+      });
+      const validUploadJson: any = await validUploadRes.json();
+      if (validUploadJson?.url) {
+        const fname = path.basename(validUploadJson.url);
+        uploadedTestFiles.push(path.join(ensurePersistentUploadDirs(resolvePersistentUploadsDir()).imagesDir, fname));
+      }
+
+      const submitRevRes = await fetch(`http://127.0.0.1:${port}/api/reviews`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${patronJwt}` },
+        body: JSON.stringify({
+          productId: testProd.id,
+          rating: 5,
+          title: 'Rich amber patina after daily carry',
+          comment: 'The saddle stitching and solid brass hardware feel truly heirloom grade.',
+          patinaAgeLabel: '6 Months Patina',
+          photoUrls: validUploadJson?.url ? [validUploadJson.url] : []
+        })
+      });
+      const submitRevJson: any = await submitRevRes.json();
+      const reviewId = submitRevJson?.review?.id;
+
+      // Pending review must NOT appear publicly yet
+      const pubBeforeRes = await fetch(
+        `http://127.0.0.1:${port}/api/reviews?productId=${encodeURIComponent(testProd.id)}`
+      );
+      const pubBeforeJson: any = await pubBeforeRes.json();
+
+      // Patron cannot moderate (403)
+      const patronModRes = await fetch(
+        `http://127.0.0.1:${port}/api/admin/reviews/${encodeURIComponent(reviewId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${patronJwt}` },
+          body: JSON.stringify({ status: 'APPROVED' })
+        }
+      );
+
+      // Staff approves review
+      const staffModRes = await fetch(
+        `http://127.0.0.1:${port}/api/admin/reviews/${encodeURIComponent(reviewId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+          body: JSON.stringify({ status: 'APPROVED', moderationNote: 'Verified patina photo' })
+        }
+      );
+
+      const pubAfterRes = await fetch(
+        `http://127.0.0.1:${port}/api/reviews?productId=${encodeURIComponent(testProd.id)}`
+      );
+      const pubAfterJson: any = await pubAfterRes.json();
+
+      const reviewsOk =
+        preDeliverElig?.eligible === false &&
+        preDeliverSubmitRes.status === 400 &&
+        deliverRes.status === 200 &&
+        postDeliverElig?.eligible === true &&
+        postDeliverElig?.qualifyingOrder?.orderNumber === placedOrderNum &&
+        forgedUploadRes.status === 400 &&
+        validUploadRes.status === 201 &&
+        typeof validUploadJson?.url === 'string' &&
+        validUploadJson.url.startsWith('/assets/images/') &&
+        submitRevRes.status === 201 &&
+        submitRevJson?.review?.status === 'PENDING' &&
+        !(pubBeforeJson?.reviews || []).some((r: any) => r.id === reviewId) &&
+        patronModRes.status === 403 &&
+        staffModRes.status === 200 &&
+        (pubAfterJson?.reviews || []).some((r: any) => r.id === reviewId && r.photoUrls?.length === 1) &&
+        pubAfterJson?.summaries?.[testProd.id]?.count >= 1;
+
+      // 3. Back-in-Stock Variant Alert & Automatic Replenishment Dispatch
+      // Zero out variant stock in Pune & Mumbai first
+      await fetch(`http://127.0.0.1:${port}/api/erp/inventory/adjust`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+        body: JSON.stringify({
+          sku: testProd.sku,
+          variantSku: testVar?.variantSku,
+          location: 'punePrimaryHub',
+          newQty: 0
+        })
+      });
+      await fetch(`http://127.0.0.1:${port}/api/erp/inventory/adjust`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+        body: JSON.stringify({
+          sku: testProd.sku,
+          variantSku: testVar?.variantSku,
+          location: 'mumbaiWarehouse',
+          newQty: 0
+        })
+      });
+
+      const subRes = await fetch(`http://127.0.0.1:${port}/api/back-in-stock/subscribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productId: testProd.id,
+          variantId: testVar?.id,
+          variantSku: testVar?.variantSku,
+          colorName: testVar?.colorName,
+          email: 'waitlist.patron@example.in',
+          whatsapp: '9823012345'
+        })
+      });
+      const subJson: any = await subRes.json();
+      const alertId = subJson?.alert?.id;
+
+      // Replenish stock in Pune from 0 -> 5
+      const restockRes = await fetch(`http://127.0.0.1:${port}/api/erp/inventory/adjust`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+        body: JSON.stringify({
+          sku: testProd.sku,
+          variantSku: testVar?.variantSku,
+          location: 'punePrimaryHub',
+          newQty: 5
+        })
+      });
+      const restockJson: any = await restockRes.json();
+
+      const adminBisRes = await fetch(`http://127.0.0.1:${port}/api/admin/back-in-stock`, {
+        headers: { Authorization: `Bearer ${adminJwt}` }
+      });
+      const adminBisJson: any = await adminBisRes.json();
+      const notifiedAlert = (adminBisJson?.alerts || []).find((a: any) => a.id === alertId);
+
+      const backInStockOk =
+        subRes.status === 201 &&
+        subJson?.alert?.status === 'WAITING' &&
+        restockRes.status === 200 &&
+        Number(restockJson?.backInStockNotified || 0) >= 1 &&
+        adminBisRes.status === 200 &&
+        notifiedAlert?.status === 'NOTIFIED' &&
+        Boolean(notifiedAlert?.notifiedAt);
+
+      if (guestTrackingOk && reviewsOk && backInStockOk) {
+        results.push({
+          test: 'Storefront & Patron Conversion (Guest Order Tracking, Verified Reviews + Moderation & Back-in-Stock Alerts)',
+          status: 'PASS',
+          message: `Verified Guest Order Tracking (${placedOrderNum}, masked PII, uniform 404), Verified Reviews + Patina Upload & Staff Moderation, and Back-in-Stock auto-notification on 0->5 replenishment.`
+        });
+      } else {
+        results.push({
+          test: 'Storefront & Patron Conversion (Guest Order Tracking, Verified Reviews + Moderation & Back-in-Stock Alerts)',
+          status: 'FAIL',
+          message: `guestTrackingOk=${guestTrackingOk}, reviewsOk=${reviewsOk}, backInStockOk=${backInStockOk}`
+        });
+      }
+    } finally {
+      await new Promise<void>((resolve) => convServer.close(() => resolve()));
+      for (const f of uploadedTestFiles) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+      (db as any).state = preStateClone;
+      (db as any).catalogCache = preCatalogClone;
+      if (preDbRaw !== null) fs.writeFileSync(dbFile, preDbRaw, 'utf-8');
+      if (preCatalogRaw !== null) fs.writeFileSync(catalogFile, preCatalogRaw, 'utf-8');
+    }
+  } catch (e: any) {
+    results.push({
+      test: 'Storefront & Patron Conversion (Guest Order Tracking, Verified Reviews + Moderation & Back-in-Stock Alerts)',
+      status: 'FAIL',
+      message: e.message
+    });
+  }
+
+  // TEST 103: SEO, Discovery & Reliability (Dynamic sitemap.xml, robots.txt & Master Admin JSON/SQL Database Backups)
+  try {
+    const dbFile = path.resolve(process.cwd(), 'src/server/data/store_db.json');
+    const preDbRaw = fs.existsSync(dbFile) ? fs.readFileSync(dbFile, 'utf-8') : null;
+    const preStateClone = JSON.parse(JSON.stringify((db as any).state));
+
+    const seoApp = express();
+    seoApp.use(express.json());
+    seoApp.use('/api', apiRouter);
+    const seoServer = await new Promise<http.Server>((resolve) => {
+      const s = seoApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const port = (seoServer.address() as any).port;
+      const masterAdminJwt = signSessionJwt({
+        sub: 'master_backup_test',
+        email: 'sunilchain@gmail.com',
+        name: 'Sunil Master Admin',
+        role: 'STORE_MANAGER'
+      });
+      const nonMasterManagerJwt = signSessionJwt({
+        sub: 'regular_mgr_backup_test',
+        email: 'store.mgr.nonmaster@example.in',
+        name: 'Non Master Manager',
+        role: 'STORE_MANAGER'
+      });
+      const patronJwt = signSessionJwt({
+        sub: 'patron_backup_test',
+        email: 'patron.backup@example.in',
+        name: 'Patron User',
+        role: 'PATRON'
+      });
+
+      // 1. Dynamic sitemap.xml & robots.txt verification (with XML escaping & crawler rules)
+      const liveCatalog = db.getCatalog();
+      const sitemap = buildSitemapXml({
+        origin: 'https://bharatvarshcrafts.com',
+        catalog: liveCatalog
+      });
+      const escapedSitemap = buildSitemapXml({
+        origin: 'https://bharatvarshcrafts.com',
+        catalog: {
+          categories: liveCatalog.categories,
+          products: [
+            ...liveCatalog.products,
+            {
+              ...liveCatalog.products[0],
+              id: 'prod-xml-escape-test',
+              sku: 'BVL-XML-01',
+              name: 'Heritage & <Brass> "Wallet"',
+              seo: undefined
+            }
+          ]
+        }
+      });
+      const robotsTxt = buildRobotsTxt('https://bharatvarshcrafts.com');
+      const serverTsSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+
+      const firstProd = liveCatalog.products[0];
+      const firstCat = liveCatalog.categories[0];
+
+      const seoStatusUnauth = await fetch(`http://127.0.0.1:${port}/api/store-management/seo-discovery-status`);
+      const seoStatusPatron = await fetch(`http://127.0.0.1:${port}/api/store-management/seo-discovery-status`, {
+        headers: { Authorization: `Bearer ${patronJwt}` }
+      });
+      const seoStatusAdmin = await fetch(`http://127.0.0.1:${port}/api/store-management/seo-discovery-status`, {
+        headers: { Authorization: `Bearer ${masterAdminJwt}` }
+      });
+      const seoStatusJson: any = await seoStatusAdmin.json();
+
+      const seoDiscoveryOk =
+        sitemap.xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>') &&
+        sitemap.xml.includes('<loc>https://bharatvarshcrafts.com/</loc>') &&
+        sitemap.xml.includes(`/?category=${encodeURIComponent(firstCat.slug || firstCat.id)}`) &&
+        sitemap.xml.includes(`/?product=${encodeURIComponent(firstProd.sku || firstProd.id)}`) &&
+        sitemap.xml.includes('<image:image>') &&
+        !sitemap.xml.includes('/api/') &&
+        escapedSitemap.xml.includes('Heritage &amp; &lt;Brass&gt; &quot;Wallet&quot;') &&
+        robotsTxt.includes('Allow: /') &&
+        robotsTxt.includes('Disallow: /api/') &&
+        robotsTxt.includes('Disallow: /assets/knowledge-base/') &&
+        robotsTxt.includes('Sitemap: https://bharatvarshcrafts.com/sitemap.xml') &&
+        serverTsSrc.includes("app.get('/sitemap.xml'") &&
+        serverTsSrc.includes("app.get('/robots.txt'") &&
+        seoStatusUnauth.status === 401 &&
+        seoStatusPatron.status === 403 &&
+        seoStatusAdmin.status === 200 &&
+        seoStatusJson?.urlCount === sitemap.urlCount;
+
+      // 2. Master Super-Admin Database Backup Download (JSON + SQL + RBAC + Credential Redaction)
+      const backupUnauth = await fetch(`http://127.0.0.1:${port}/api/admin/backup?format=json`);
+      const backupPatron = await fetch(`http://127.0.0.1:${port}/api/admin/backup?format=json`, {
+        headers: { Authorization: `Bearer ${patronJwt}` }
+      });
+      const backupNonMaster = await fetch(`http://127.0.0.1:${port}/api/admin/backup?format=json`, {
+        headers: { Authorization: `Bearer ${nonMasterManagerJwt}` }
+      });
+      const backupBadFormat = await fetch(`http://127.0.0.1:${port}/api/admin/backup?format=xml`, {
+        headers: { Authorization: `Bearer ${masterAdminJwt}` }
+      });
+
+      const backupJsonRes = await fetch(`http://127.0.0.1:${port}/api/admin/backup?format=json`, {
+        headers: { Authorization: `Bearer ${masterAdminJwt}` }
+      });
+      const backupJsonDisp = backupJsonRes.headers.get('content-disposition') || '';
+      const backupJsonCache = backupJsonRes.headers.get('cache-control') || '';
+      const backupJsonText = await backupJsonRes.text();
+      const backupJsonParsed: any = JSON.parse(backupJsonText);
+
+      const backupSqlRes = await fetch(`http://127.0.0.1:${port}/api/admin/backup?format=sql`, {
+        headers: { Authorization: `Bearer ${masterAdminJwt}` }
+      });
+      const backupSqlDisp = backupSqlRes.headers.get('content-disposition') || '';
+      const backupSqlText = await backupSqlRes.text();
+
+      const hasRedactedAdminHashes = (backupJsonParsed?.state?.config?.adminCredentials || []).every(
+        (u: any) => !u.passwordHash || u.passwordHash === '[REDACTED]'
+      );
+      const backupAuditRecorded = db
+        .getAuditLogs()
+        .some((l) => l.action === 'DATABASE_BACKUP_EXPORT' && l.actorEmail === 'sunilchain@gmail.com');
+
+      const backupOk =
+        backupUnauth.status === 401 &&
+        backupPatron.status === 403 &&
+        backupNonMaster.status === 403 &&
+        backupBadFormat.status === 400 &&
+        backupJsonRes.status === 200 &&
+        /bvl-backup-.*\.json/i.test(backupJsonDisp) &&
+        backupJsonCache.includes('no-store') &&
+        backupJsonParsed?.metadata?.app === 'Bharatvarsh Leathercrafts LLP' &&
+        backupJsonParsed?.catalog?.products?.length === liveCatalog.products.length &&
+        backupJsonParsed?.state?.patronCredentials === undefined &&
+        hasRedactedAdminHashes &&
+        backupSqlRes.status === 200 &&
+        /bvl-backup-.*\.sql/i.test(backupSqlDisp) &&
+        backupSqlText.includes('SET NAMES utf8mb4;') &&
+        backupSqlText.includes('SET FOREIGN_KEY_CHECKS = 0;') &&
+        backupSqlText.includes('REPLACE INTO bvl_app_state') &&
+        backupSqlText.includes('REPLACE INTO bvl_catalog_categories') &&
+        backupSqlText.includes('REPLACE INTO bvl_catalog_products') &&
+        backupSqlText.includes('REPLACE INTO bvl_inventory') &&
+        backupSqlText.includes('COMMIT;') &&
+        backupSqlText.includes('SET FOREIGN_KEY_CHECKS = 1;') &&
+        backupAuditRecorded;
+
+      if (seoDiscoveryOk && backupOk) {
+        results.push({
+          test: 'SEO, Discovery & Reliability (Dynamic sitemap.xml, robots.txt & Master Admin JSON/SQL Backups)',
+          status: 'PASS',
+          message: `Verified live sitemap.xml (${sitemap.urlCount} URLs + image tags + XML escaping), robots.txt crawler rules, and Master Super-Admin JSON/MySQL .sql backup exports with RBAC & credential redaction.`
+        });
+      } else {
+        results.push({
+          test: 'SEO, Discovery & Reliability (Dynamic sitemap.xml, robots.txt & Master Admin JSON/SQL Backups)',
+          status: 'FAIL',
+          message: `seoDiscoveryOk=${seoDiscoveryOk}, backupOk=${backupOk}`
+        });
+      }
+    } finally {
+      await new Promise<void>((resolve) => seoServer.close(() => resolve()));
+      (db as any).state = preStateClone;
+      if (preDbRaw !== null) fs.writeFileSync(dbFile, preDbRaw, 'utf-8');
+    }
+  } catch (e: any) {
+    results.push({
+      test: 'SEO, Discovery & Reliability (Dynamic sitemap.xml, robots.txt & Master Admin JSON/SQL Backups)',
       status: 'FAIL',
       message: e.message
     });

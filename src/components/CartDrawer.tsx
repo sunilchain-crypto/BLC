@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Trash2, ArrowRight, CheckCircle2, Clock, Sparkles, AlertCircle, MapPin, Award } from 'lucide-react';
+import { X, Trash2, ArrowRight, CheckCircle2, Clock, Sparkles, AlertCircle, MapPin, Award, Building2 } from 'lucide-react';
 import { CartItem, CustomerAddress, PatronLoyaltySummary, ProductColorVariant, PromoCode } from '../types/index.ts';
 import {
   INDIAN_STATES_AND_UTS,
   coerceIndianPhoneInput,
   normalizeIndianState,
-  validateIndianCheckoutFields
+  validateIndianCheckoutFields,
+  validateIndianGstin
 } from '../lib/indianValidation.ts';
 import { executeRecaptchaEnterprise, loadRecaptchaEnterpriseScript } from '../lib/recaptcha.ts';
 import type { LegalPolicyTab } from './LegalPoliciesModal.tsx';
@@ -60,6 +61,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const [city, setCity] = useState('');
   const [state, setState] = useState('');
   const [pincode, setPincode] = useState('');
+  const [claimGstItc, setClaimGstItc] = useState(false);
+  const [buyerCompanyName, setBuyerCompanyName] = useState('');
+  const [buyerGstin, setBuyerGstin] = useState('');
   const [gateway, setGateway] = useState<'RAZORPAY' | 'STRIPE' | 'CASH_ON_DELIVERY'>('RAZORPAY');
 
   const [promoCode, setPromoCode] = useState('');
@@ -209,32 +213,14 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     : appliedDiscount
     ? Math.round((subtotal * appliedDiscount.percent) / 100)
     : 0;
-  const taxable = Math.max(0, subtotal - discountAmount);
-  const appliedTaxRates = new Set<number>();
-  const taxAmount = items.reduce((sum, item, idx) => {
-    const liveProd = products.find(p => p.id === item.productId || p.sku === item.sku);
-    const effectiveRate = typeof liveProd?.gstRate === 'number' ? liveProd.gstRate : gstRatePercent / 100;
-    appliedTaxRates.add(Number((effectiveRate * 100).toFixed(2)));
-    const lineSub = item.unitPrice * item.quantity;
-    const lineDiscount =
-      promoEval && promoEval.valid
-        ? promoEval.lineDiscounts[idx] || 0
-        : subtotal > 0
-        ? lineSub * (discountAmount / subtotal)
-        : 0;
-    const lineTaxable = Math.max(0, lineSub - lineDiscount);
-    return sum + Math.round(lineTaxable * effectiveRate);
-  }, 0);
-  const taxLabel =
-    appliedTaxRates.size === 1
-      ? `GST (${Array.from(appliedTaxRates)[0]}% Statutory Rate)`
-      : 'GST (SKU-Specific Statutory Rates)';
-  const totalBeforeLoyalty = taxable + taxAmount;
+  const taxableBeforeLoyalty = Math.max(0, subtotal - discountAmount);
   const emailMatchesSignedInPatron = Boolean(
     authToken && patronEmail && email.trim().toLowerCase() === patronEmail.trim().toLowerCase()
   );
   const availableLoyaltyPoints = emailMatchesSignedInPatron ? (loyaltySummary?.availablePoints ?? 0) : 0;
-  const maxRedeemablePoints = Math.min(availableLoyaltyPoints, Math.floor(totalBeforeLoyalty));
+  // GST-compliant valuation: Loyalty credit (1 pt = ₹1) reduces taxable value pre-GST,
+  // capped at the pre-GST taxable amount after promo discounts.
+  const maxRedeemablePoints = Math.min(availableLoyaltyPoints, Math.floor(taxableBeforeLoyalty));
   const parsedRequestedLoyalty = loyaltyPointsInput.trim() === ''
     ? 0
     : Math.max(0, Math.floor(Number(loyaltyPointsInput) || 0));
@@ -242,9 +228,65 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     useLoyaltyPoints && maxRedeemablePoints > 0
       ? Math.min(parsedRequestedLoyalty, maxRedeemablePoints)
       : 0;
-  const loyaltyDiscountAmount = effectiveLoyaltyPointsRedeemed; // 1 Loyalty Point = ₹1 INR
-  const total = Math.max(0, totalBeforeLoyalty - loyaltyDiscountAmount);
-  const estimatedPointsToEarn = Math.round(Math.max(0, subtotal - discountAmount - loyaltyDiscountAmount) * 0.05);
+  const loyaltyDiscountAmount = effectiveLoyaltyPointsRedeemed; // 1 Loyalty Point = ₹1 INR pre-GST credit
+  const taxable = Math.max(0, taxableBeforeLoyalty - loyaltyDiscountAmount);
+
+  const lineAfterPromos = items.map((item, idx) => {
+    const lineSub = item.unitPrice * item.quantity;
+    const linePromoDiscount =
+      promoEval && promoEval.valid
+        ? promoEval.lineDiscounts[idx] || 0
+        : subtotal > 0
+        ? lineSub * (discountAmount / subtotal)
+        : 0;
+    return Math.max(0, lineSub - linePromoDiscount);
+  });
+  const totalAfterPromo = lineAfterPromos.reduce((sum, val) => sum + val, 0);
+
+  const lineLoyaltyDiscounts: number[] = new Array(items.length).fill(0);
+  if (loyaltyDiscountAmount > 0 && totalAfterPromo > 0) {
+    let remainingLoyalty = loyaltyDiscountAmount;
+    let lastPositiveIdx = -1;
+    for (let i = 0; i < items.length; i++) {
+      if (lineAfterPromos[i] > 0) lastPositiveIdx = i;
+    }
+    for (let i = 0; i < items.length; i++) {
+      const base = lineAfterPromos[i];
+      if (base <= 0 || remainingLoyalty <= 0) continue;
+      if (i === lastPositiveIdx) {
+        lineLoyaltyDiscounts[i] = Math.min(base, remainingLoyalty);
+      } else {
+        const share = Math.min(base, Math.round((loyaltyDiscountAmount * base) / totalAfterPromo));
+        lineLoyaltyDiscounts[i] = Math.min(share, remainingLoyalty);
+      }
+      remainingLoyalty -= lineLoyaltyDiscounts[i];
+    }
+    if (remainingLoyalty > 0) {
+      for (let i = 0; i < items.length && remainingLoyalty > 0; i++) {
+        const headroom = lineAfterPromos[i] - lineLoyaltyDiscounts[i];
+        if (headroom > 0) {
+          const add = Math.min(headroom, remainingLoyalty);
+          lineLoyaltyDiscounts[i] += add;
+          remainingLoyalty -= add;
+        }
+      }
+    }
+  }
+
+  const appliedTaxRates = new Set<number>();
+  const taxAmount = items.reduce((sum, item, idx) => {
+    const liveProd = products.find(p => p.id === item.productId || p.sku === item.sku);
+    const effectiveRate = typeof liveProd?.gstRate === 'number' ? liveProd.gstRate : gstRatePercent / 100;
+    appliedTaxRates.add(Number((effectiveRate * 100).toFixed(2)));
+    const lineNetTaxable = Math.max(0, lineAfterPromos[idx] - lineLoyaltyDiscounts[idx]);
+    return sum + Math.round(lineNetTaxable * effectiveRate);
+  }, 0);
+  const taxLabel =
+    appliedTaxRates.size === 1
+      ? `GST (${Array.from(appliedTaxRates)[0]}% Statutory Rate)`
+      : 'GST (SKU-Specific Statutory Rates)';
+  const total = taxable + taxAmount;
+  const estimatedPointsToEarn = Math.round(taxable * 0.05);
 
   // Persist cart state to backend whenever items or contact info change
   useEffect(() => {
@@ -375,7 +417,13 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       city,
       state,
       pincode,
-      country: 'India'
+      country: 'India',
+      ...(claimGstItc
+        ? {
+            buyerCompanyName,
+            buyerGstin
+          }
+        : {})
     });
 
     if (!check.valid) {
@@ -423,6 +471,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           loyaltyPointsToRedeem: useLoyaltyPoints ? effectiveLoyaltyPointsRedeemed : 0,
           shippingAddress,
           billingAddress: shippingAddress,
+          ...(check.normalized.buyerCompanyName
+            ? { buyerCompanyName: check.normalized.buyerCompanyName }
+            : {}),
+          ...(check.normalized.buyerGstin ? { buyerGstin: check.normalized.buyerGstin } : {}),
           paymentGateway: gateway,
           recaptchaToken,
           recaptchaAction: 'CHECKOUT'
@@ -437,6 +489,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         }
         setUseLoyaltyPoints(false);
         setLoyaltyPointsInput('');
+        setClaimGstItc(false);
+        setBuyerCompanyName('');
+        setBuyerGstin('');
         handleRemovePromo();
         onClearCart();
       } else {
@@ -621,7 +676,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     const variantMax = liveVariant
                       ? typeof liveVariant.stockCount === 'number'
                         ? liveVariant.stockCount
-                        : (Number(liveVariant.puneStock) || 0) + (Number(liveVariant.mumbaiStock) || 0)
+                        : typeof liveVariant.puneStock === 'number' || typeof liveVariant.mumbaiStock === 'number'
+                        ? (Number(liveVariant.puneStock) || 0) + (Number(liveVariant.mumbaiStock) || 0)
+                        : undefined
                       : undefined;
                     const maxStock =
                       typeof variantMax === 'number'
@@ -637,7 +694,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                           : it.productId === item.productId
                       )
                       .reduce((s, it) => s + it.quantity, 0);
-                    const atMaxStock = totalQtyForProduct >= maxStock;
+                    const atMaxStock = Number.isFinite(maxStock) && totalQtyForProduct >= maxStock;
 
                     return (
                       <div
@@ -695,13 +752,13 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                                 <button
                                   type="button"
                                   disabled={atMaxStock}
-                                  title={atMaxStock ? `Max available stock (${maxStock}) reached` : 'Increase quantity'}
+                                  title={atMaxStock ? 'Maximum quantity reached' : 'Increase quantity'}
                                   onClick={() => {
                                     if (atMaxStock) return;
                                     const nextTotal = totalQtyForProduct + 1;
                                     onUpdateQty(idx, item.quantity + 1);
                                     if (nextTotal >= maxStock && Number.isFinite(maxStock)) {
-                                      onStockLimitNotice?.(`Reached maximum available stock (${maxStock}) for ${item.productName}.`);
+                                      onStockLimitNotice?.(`Reached maximum available quantity for ${item.productName}.`);
                                     }
                                   }}
                                   className={`px-2 py-0.5 ${
@@ -731,7 +788,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
                           {atMaxStock && Number.isFinite(maxStock) && (
                             <div className="mt-1.5 text-[10px] font-mono text-amber-800">
-                              Max stock limit reached ({maxStock} pcs available)
+                              Maximum available quantity reached
                             </div>
                           )}
                         </div>
@@ -835,7 +892,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                           className="w-4 h-4 accent-[#8B4513] rounded"
                         />
                         <span className="text-xs font-medium text-[#16120E]">
-                          Use my Loyalty Points on this purchase (up to ₹{maxRedeemablePoints.toLocaleString('en-IN')} off)
+                          Use my Loyalty Points on this purchase (up to ₹{maxRedeemablePoints.toLocaleString('en-IN')} pre-GST credit)
                         </span>
                       </label>
 
@@ -1079,6 +1136,97 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     </div>
                   </div>
 
+                  {/* Optional B2B GST Input Tax Credit (Company Name & 15-Digit GSTIN) */}
+                  <div className="p-3 bg-white rounded-lg border border-[#221C16]/15 space-y-2.5">
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="flex items-center gap-2 text-xs font-semibold text-[#16120E]">
+                        <Building2 className="w-3.5 h-3.5 text-[#8B4513] shrink-0" />
+                        <span>Claim GST Input Tax Credit (B2B Invoice)</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={claimGstItc}
+                        onChange={(e) => {
+                          const enabled = e.target.checked;
+                          setClaimGstItc(enabled);
+                          if (!enabled) {
+                            clearFieldError('buyerCompanyName');
+                            clearFieldError('buyerGstin');
+                          }
+                        }}
+                        className="w-3.5 h-3.5 accent-[#8B4513] rounded"
+                      />
+                    </label>
+                    <p className="text-[10.5px] text-[#5C4D3E] leading-relaxed">
+                      Optional for corporate &amp; business purchases. Your legal entity name and verified 15-digit GSTIN will be printed on the Tax Invoice for ITC claims.
+                    </p>
+
+                    {claimGstItc && (() => {
+                      const liveGstinCheck = buyerGstin.trim() ? validateIndianGstin(buyerGstin) : null;
+                      return (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-[#221C16]/10">
+                          <div>
+                            <label className="block text-[11px] text-[#5C4D3E] mb-1">
+                              Company / Legal Entity Name {buyerGstin.trim() ? '*' : ''}
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="e.g. Acme Ventures Pvt. Ltd."
+                              value={buyerCompanyName}
+                              onChange={(e) => {
+                                setBuyerCompanyName(e.target.value);
+                                clearFieldError('buyerCompanyName');
+                              }}
+                              className={`w-full px-2.5 py-1.5 text-xs bg-[#FAF7F2] border rounded ${
+                                fieldErrors.buyerCompanyName ? 'border-red-500' : 'border-[#221C16]/20'
+                              }`}
+                            />
+                            {fieldErrors.buyerCompanyName && (
+                              <p className="mt-0.5 text-[10px] text-red-700">{fieldErrors.buyerCompanyName}</p>
+                            )}
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[#5C4D3E] mb-1">
+                              15-Digit Buyer GSTIN
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={15}
+                              placeholder="27AABCB1234F1Z5"
+                              value={buyerGstin}
+                              onChange={(e) => {
+                                setBuyerGstin(e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 15));
+                                clearFieldError('buyerGstin');
+                              }}
+                              className={`w-full px-2.5 py-1.5 text-xs font-mono uppercase bg-[#FAF7F2] border rounded ${
+                                fieldErrors.buyerGstin || (liveGstinCheck && !liveGstinCheck.valid && buyerGstin.length === 15)
+                                  ? 'border-red-500'
+                                  : liveGstinCheck?.valid && liveGstinCheck.normalized
+                                  ? 'border-emerald-600'
+                                  : 'border-[#221C16]/20'
+                              }`}
+                            />
+                            {fieldErrors.buyerGstin ? (
+                              <p className="mt-0.5 text-[10px] text-red-700">{fieldErrors.buyerGstin}</p>
+                            ) : liveGstinCheck?.normalized ? (
+                              liveGstinCheck.valid ? (
+                                <p className="mt-0.5 text-[10px] text-emerald-800 font-medium">
+                                  Verified GSTIN · {liveGstinCheck.stateCode} – {liveGstinCheck.stateName}
+                                </p>
+                              ) : buyerGstin.length === 15 ? (
+                                <p className="mt-0.5 text-[10px] text-red-700">{liveGstinCheck.error}</p>
+                              ) : (
+                                <p className="mt-0.5 text-[10px] text-[#5C4D3E] font-mono">
+                                  {buyerGstin.length}/15 characters
+                                </p>
+                              )
+                            ) : null}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
                   {/* Payment Gateway Selector */}
                   <div>
                     <label className="block text-[11px] text-[#5C4D3E] mb-1.5 font-semibold">
@@ -1149,6 +1297,18 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         )}
                       </div>
                     )}
+                    {loyaltyDiscountAmount > 0 && (
+                      <div className="flex justify-between text-[#1B332A] font-medium">
+                        <span>Loyalty Credit ({effectiveLoyaltyPointsRedeemed.toLocaleString('en-IN')} pts)</span>
+                        <span className="font-mono tabular-nums">-₹{loyaltyDiscountAmount.toLocaleString('en-IN')}</span>
+                      </div>
+                    )}
+                    {(discountAmount > 0 || loyaltyDiscountAmount > 0) && (
+                      <div className="flex justify-between text-[#16120E] font-medium pt-1 border-t border-dashed border-[#221C16]/10">
+                        <span>Taxable Value</span>
+                        <span className="font-mono tabular-nums">₹{taxable.toLocaleString('en-IN')}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-[#5C4D3E]">
                       <span>{taxLabel}</span>
                       <span className="font-mono tabular-nums">₹{taxAmount.toLocaleString('en-IN')}</span>
@@ -1157,14 +1317,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       <span>Insured Express Delivery</span>
                       <span className="text-[#1B332A] font-semibold">Complimentary</span>
                     </div>
-                    {loyaltyDiscountAmount > 0 && (
-                      <div className="flex justify-between text-[#1B332A] font-medium">
-                        <span>Loyalty Points Redeemed ({effectiveLoyaltyPointsRedeemed.toLocaleString('en-IN')} pts)</span>
-                        <span className="font-mono tabular-nums">-₹{loyaltyDiscountAmount.toLocaleString('en-IN')}</span>
-                      </div>
-                    )}
                     <div className="pt-2 border-t border-[#221C16]/10 flex justify-between font-bold text-sm text-[#16120E]">
-                      <span>{loyaltyDiscountAmount > 0 ? 'Net Payable Total' : 'Total Amount'}</span>
+                      <span>Total Amount</span>
                       <span className="font-mono tabular-nums">₹{total.toLocaleString('en-IN')}</span>
                     </div>
                     {estimatedPointsToEarn > 0 && (

@@ -76,6 +76,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   onOperationalConfigUpdated,
 }) => {
   const [tabRetryNonce, setTabRetryNonce] = useState(0);
+  const [showAdminReviews, setShowAdminReviews] = useState(false);
 
   // Per-tab lazy chunks gated behind fine-grained RBAC flags so each staff role
   // only downloads the operational modules it is authorized to open.
@@ -151,6 +152,18 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     [canViewAdminConsole, tabRetryNonce]
   );
 
+  const ReviewModerationPanel = useMemo(
+    () =>
+      canViewAdminConsole
+        ? React.lazy(() =>
+            import('./ReviewModerationPanel.tsx').then((m) => ({
+              default: m.ReviewModerationPanel,
+            }))
+          )
+        : null,
+    [canViewAdminConsole, tabRetryNonce]
+  );
+
   const loadingCopy = TAB_LOADING_LABELS[currentTab] || {
     title: 'Loading Operations Module',
     subtitle: 'Preparing authorized workspace view…',
@@ -192,22 +205,42 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
         {canViewAdminConsole && currentTab === 'store-management' && StoreManagementSettings && (
           <div className="space-y-6">
-            <div className="max-w-7xl mx-auto px-6 pt-6 flex justify-end">
+            <div className="max-w-7xl mx-auto px-6 pt-6 flex flex-wrap justify-end gap-2">
               <button
                 type="button"
-                onClick={() => onSelectTab('catalog-cms')}
+                onClick={() => setShowAdminReviews((prev) => !prev)}
+                className={`px-3.5 py-1.5 text-xs font-semibold uppercase tracking-wider border rounded transition-colors ${
+                  showAdminReviews
+                    ? 'bg-[#221C16] text-[#FAF7F2] border-[#221C16]'
+                    : 'text-[#16120E] border-[#221C16]/20 hover:bg-white'
+                }`}
+              >
+                {showAdminReviews ? 'Back to Store Settings' : 'Moderate Patron Reviews'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAdminReviews(false);
+                  onSelectTab('catalog-cms');
+                }}
                 className="px-3.5 py-1.5 text-xs font-semibold uppercase tracking-wider text-[#16120E] border border-[#221C16]/20 rounded hover:bg-white"
               >
                 Switch to Catalogue Content CMS
               </button>
             </div>
-            <StoreManagementSettings
-              currentUser={currentUser}
-              authToken={authToken}
-              catalog={catalog}
-              onCatalogUpdated={onCatalogUpdated}
-              onOperationalConfigUpdated={onOperationalConfigUpdated}
-            />
+            {showAdminReviews && ReviewModerationPanel ? (
+              <div className="max-w-7xl mx-auto px-6 pb-12">
+                <ReviewModerationPanel authToken={authToken} />
+              </div>
+            ) : (
+              <StoreManagementSettings
+                currentUser={currentUser}
+                authToken={authToken}
+                catalog={catalog}
+                onCatalogUpdated={onCatalogUpdated}
+                onOperationalConfigUpdated={onOperationalConfigUpdated}
+              />
+            )}
           </div>
         )}
 

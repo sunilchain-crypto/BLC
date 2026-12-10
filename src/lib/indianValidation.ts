@@ -163,6 +163,149 @@ export function validateEmailAddress(raw?: string): {
   return { valid: true, normalized };
 }
 
+export const INDIAN_GST_STATE_CODES: Record<string, string> = {
+  'Jammu and Kashmir': '01',
+  'Himachal Pradesh': '02',
+  'Punjab': '03',
+  'Chandigarh': '04',
+  'Uttarakhand': '05',
+  'Haryana': '06',
+  'Delhi': '07',
+  'Rajasthan': '08',
+  'Uttar Pradesh': '09',
+  'Bihar': '10',
+  'Sikkim': '11',
+  'Arunachal Pradesh': '12',
+  'Nagaland': '13',
+  'Manipur': '14',
+  'Mizoram': '15',
+  'Tripura': '16',
+  'Meghalaya': '17',
+  'Assam': '18',
+  'West Bengal': '19',
+  'Jharkhand': '20',
+  'Odisha': '21',
+  'Chhattisgarh': '22',
+  'Madhya Pradesh': '23',
+  'Gujarat': '24',
+  'Dadra and Nagar Haveli and Daman and Diu': '26',
+  'Maharashtra': '27',
+  'Karnataka': '29',
+  'Goa': '30',
+  'Lakshadweep': '31',
+  'Kerala': '32',
+  'Tamil Nadu': '33',
+  'Puducherry': '34',
+  'Andaman and Nicobar Islands': '35',
+  'Telangana': '36',
+  'Andhra Pradesh': '37',
+  'Ladakh': '38'
+};
+
+const GST_CODE_TO_STATE: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(INDIAN_GST_STATE_CODES).map(([name, code]) => [code, name])),
+  '25': 'Dadra and Nagar Haveli and Daman and Diu',
+  '28': 'Andhra Pradesh',
+  '97': 'Other Territory',
+  '99': 'Centre Jurisdiction'
+};
+
+export function getGstStateCode(stateName?: string): string {
+  const normalized = normalizeIndianState(stateName);
+  if (normalized && INDIAN_GST_STATE_CODES[normalized]) {
+    return INDIAN_GST_STATE_CODES[normalized];
+  }
+  return '27';
+}
+
+export function getGstStateNameByCode(code?: string): string | null {
+  const clean = String(code || '').trim().padStart(2, '0');
+  return GST_CODE_TO_STATE[clean] || null;
+}
+
+export function formatGstPlaceOfSupply(stateName?: string): string {
+  const normalized = normalizeIndianState(stateName) || String(stateName || 'Maharashtra').trim() || 'Maharashtra';
+  const code = INDIAN_GST_STATE_CODES[normalized] || '27';
+  return `${code}-${normalized}`;
+}
+
+export const INDIAN_GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
+const GSTIN_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+/**
+ * Computes the official 15th check digit for a 14-character Indian GSTIN prefix
+ * using the GSTN Mod-36 weighted checksum algorithm.
+ */
+export function computeGstinCheckDigit(first14: string): string | null {
+  const clean = String(first14 || '').trim().toUpperCase();
+  if (clean.length !== 14) return null;
+
+  let factor = 1;
+  let total = 0;
+  for (let i = 0; i < 14; i++) {
+    const codePoint = GSTIN_ALPHABET.indexOf(clean[i]);
+    if (codePoint < 0) return null;
+    const product = codePoint * factor;
+    factor = factor === 1 ? 2 : 1;
+    total += Math.floor(product / 36) + (product % 36);
+  }
+  const checkCodePoint = (36 - (total % 36)) % 36;
+  return GSTIN_ALPHABET[checkCodePoint] || null;
+}
+
+export function validateIndianGstin(raw?: string): {
+  valid: boolean;
+  normalized: string;
+  stateCode?: string;
+  stateName?: string;
+  error?: string;
+} {
+  const normalized = String(raw || '').replace(/\s+/g, '').toUpperCase();
+  if (!normalized) {
+    return { valid: true, normalized: '' };
+  }
+  if (normalized.length !== 15) {
+    return {
+      valid: false,
+      normalized,
+      error: 'GSTIN must be exactly 15 characters (e.g. 27AABCB1234F1Z5).'
+    };
+  }
+  if (!INDIAN_GSTIN_REGEX.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: 'Invalid GSTIN structure. Expected 2-digit State Code + 10-char PAN + Entity + Z + Checksum.'
+    };
+  }
+  const stateCode = normalized.slice(0, 2);
+  const stateName = getGstStateNameByCode(stateCode);
+  if (!stateName) {
+    return {
+      valid: false,
+      normalized,
+      stateCode,
+      error: `Invalid GST state code "${stateCode}" in GSTIN.`
+    };
+  }
+  const expectedCheck = computeGstinCheckDigit(normalized.slice(0, 14));
+  if (!expectedCheck || normalized[14] !== expectedCheck) {
+    return {
+      valid: false,
+      normalized,
+      stateCode,
+      stateName,
+      error: 'Invalid GSTIN checksum digit. Please double-check all 15 characters.'
+    };
+  }
+  return {
+    valid: true,
+    normalized,
+    stateCode,
+    stateName
+  };
+}
+
 export interface ShippingAndPatronInput {
   fullName?: string;
   email?: string;
@@ -172,6 +315,8 @@ export interface ShippingAndPatronInput {
   state?: string;
   pincode?: string;
   country?: string;
+  buyerCompanyName?: string;
+  buyerGstin?: string;
 }
 
 export function validateIndianCheckoutFields(input: ShippingAndPatronInput): {
@@ -187,6 +332,8 @@ export function validateIndianCheckoutFields(input: ShippingAndPatronInput): {
     state: string;
     pincode: string;
     country: 'India';
+    buyerCompanyName?: string;
+    buyerGstin?: string;
   };
 } {
   const errors: Record<string, string> = {};
@@ -231,6 +378,14 @@ export function validateIndianCheckoutFields(input: ShippingAndPatronInput): {
     errors.country = 'Shipping destination is currently restricted to India only.';
   }
 
+  const cleanCompanyName = String(input.buyerCompanyName || '').trim();
+  const gstinCheck = validateIndianGstin(input.buyerGstin);
+  if (!gstinCheck.valid) {
+    errors.buyerGstin = gstinCheck.error!;
+  } else if (gstinCheck.normalized && cleanCompanyName.length < 2) {
+    errors.buyerCompanyName = 'Registered company / legal entity name is required when claiming GSTIN credit.';
+  }
+
   const errorKeys = Object.keys(errors);
   return {
     valid: errorKeys.length === 0,
@@ -244,7 +399,9 @@ export function validateIndianCheckoutFields(input: ShippingAndPatronInput): {
       city: cleanCity,
       state: normalizedState || String(input.state || '').trim(),
       pincode: pincodeCheck.normalized,
-      country: 'India'
+      country: 'India',
+      ...(cleanCompanyName ? { buyerCompanyName: cleanCompanyName } : {}),
+      ...(gstinCheck.normalized ? { buyerGstin: gstinCheck.normalized } : {})
     }
   };
 }

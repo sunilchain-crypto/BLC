@@ -12,11 +12,22 @@ import {
   Film,
   Image as ImageIcon,
   Loader2,
-  Palette
+  Palette,
+  RefreshCw,
+  Download,
+  FileSpreadsheet
 } from 'lucide-react';
-import { Category, Product, ProductColorVariant, SolutionEngine } from '../types/index.ts';
+import {
+  Category,
+  Product,
+  ProductColorVariant,
+  SolutionEngine,
+  DEFAULT_WARRANTY_OPTION,
+  WARRANTY_OPTION_PRESETS
+} from '../types/index.ts';
 import { convertImageFileToWebp } from '../utils/imageToWebp.ts';
 import { resolveVideoEmbed } from '../utils/videoEmbed.ts';
+import { generateSequentialSku } from '../utils/skuGenerator.ts';
 
 interface CMSProduct extends Product {
   initialPuneStock?: number;
@@ -101,7 +112,8 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
   const [prodName, setProdName] = useState('');
   const [prodCategory, setProdCategory] = useState('men');
   const [prodType, setProdType] = useState('Wallets');
-  const [prodSku, setProdSku] = useState('BVL-CUSTOM-01');
+  const [prodSku, setProdSku] = useState('BVL-MEN-WAL-01');
+  const [skuManuallyEdited, setSkuManuallyEdited] = useState(false);
   const [prodPrice, setProdPrice] = useState(4500);
   const [prodOfferPrice, setProdOfferPrice] = useState('');
   const [prodDesc, setProdDesc] = useState('');
@@ -114,6 +126,8 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
   const [prodAllowCustomization, setProdAllowCustomization] = useState(true);
   const [prodAllowBioCactus, setProdAllowBioCactus] = useState(true);
   const [prodCareKitIncluded, setProdCareKitIncluded] = useState(true);
+  const [prodWarrantyPreset, setProdWarrantyPreset] = useState<string>(DEFAULT_WARRANTY_OPTION);
+  const [prodCustomWarranty, setProdCustomWarranty] = useState<string>('');
   const [prodImages, setProdImages] = useState<[string, string, string, string]>([
     DEFAULT_IMAGES[0].url,
     '',
@@ -174,6 +188,158 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
   const [confirmDeleteCategory, setConfirmDeleteCategory] = useState<Category | null>(null);
   const [reassignCategorySlug, setReassignCategorySlug] = useState('');
 
+  // Bulk Excel/CSV Export & Import State
+  const [exportingCatalogFormat, setExportingCatalogFormat] = useState<'xlsx' | 'csv' | null>(null);
+  const [showBulkImportModal, setShowBulkImportModal] = useState(false);
+  const [bulkImportFilename, setBulkImportFilename] = useState('');
+  const [bulkImportBase64, setBulkImportBase64] = useState('');
+  const [bulkImportBusy, setBulkImportBusy] = useState(false);
+  const [bulkImportError, setBulkImportError] = useState<string | null>(null);
+  const [bulkImportPreview, setBulkImportPreview] = useState<{
+    totalRowsRead: number;
+    productsUpdated: number;
+    variantsUpdated: number;
+    variantsAdded: number;
+    priceUpdates: number;
+    stockUpdates: number;
+    safetyStockUpdates: number;
+    skippedRows: number;
+    errors: Array<{ rowNumber: number; sku: string; message: string }>;
+    changes: Array<{ sku: string; variantSku?: string; productName: string; changes: string[] }>;
+    lowStockBreaches: Array<{ sku: string; variantSku?: string; productName: string; colorName?: string; stockOnHand: number; safetyStock: number }>;
+  } | null>(null);
+  const bulkFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleExportCatalogue = async (format: 'xlsx' | 'csv') => {
+    setExportingCatalogFormat(format);
+    try {
+      const res = await fetch(`/api/store-management/catalog/export?format=${format}`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Failed to export catalogue (${format.toUpperCase()}).`);
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get('content-disposition') || '';
+      const match = disposition.match(/filename="?([^"]+)"?/i);
+      const filename = match?.[1] || `Bharatvarsh-Catalogue.${format}`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setFeedback({ type: 'success', message: `Exported full catalogue & variant stock to ${filename}.` });
+      setTimeout(() => setFeedback(null), 4500);
+    } catch (e: any) {
+      setFeedback({ type: 'error', message: e?.message || 'Catalogue export failed.' });
+    } finally {
+      setExportingCatalogFormat(null);
+    }
+  };
+
+  const openBulkImportModal = () => {
+    setBulkImportFilename('');
+    setBulkImportBase64('');
+    setBulkImportPreview(null);
+    setBulkImportError(null);
+    setShowBulkImportModal(true);
+  };
+
+  const handleBulkFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBulkImportError(null);
+    setBulkImportPreview(null);
+
+    if (!/\.(xlsx|xls|csv)$/i.test(file.name)) {
+      setBulkImportError('Please select a valid .xlsx, .xls, or .csv spreadsheet.');
+      return;
+    }
+    if (file.size > 6 * 1024 * 1024) {
+      setBulkImportError('File exceeds the 6 MB maximum size limit.');
+      return;
+    }
+
+    setBulkImportBusy(true);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = typeof reader.result === 'string' ? reader.result : '';
+          resolve(result.includes(',') ? result.split(',').pop() || '' : result);
+        };
+        reader.onerror = () => reject(new Error('Failed to read file.'));
+        reader.readAsDataURL(file);
+      });
+
+      setBulkImportFilename(file.name);
+      setBulkImportBase64(base64);
+
+      const res = await fetch('/api/store-management/catalog/import', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({ fileBase64: base64, filename: file.name, dryRun: true })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to validate spreadsheet.');
+      }
+      setBulkImportPreview(data.result);
+    } catch (err: any) {
+      setBulkImportError(err?.message || 'Unable to parse uploaded spreadsheet.');
+    } finally {
+      setBulkImportBusy(false);
+      if (bulkFileInputRef.current) bulkFileInputRef.current.value = '';
+    }
+  };
+
+  const handleCommitBulkImport = async () => {
+    if (!bulkImportBase64) return;
+    setBulkImportBusy(true);
+    setBulkImportError(null);
+    try {
+      const res = await fetch('/api/store-management/catalog/import', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({
+          fileBase64: bulkImportBase64,
+          filename: bulkImportFilename,
+          dryRun: false
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to apply bulk import.');
+      }
+      if (data.catalog) {
+        setCategories(data.catalog.categories || []);
+        setProducts(data.catalog.products || []);
+        onCatalogUpdated(data.catalog);
+      }
+      const r = data.result;
+      setShowBulkImportModal(false);
+      setFeedback({
+        type: 'success',
+        message: `Bulk import applied: ${r.productsUpdated} product(s), ${r.variantsUpdated + r.variantsAdded} variant(s), ${r.priceUpdates} price change(s), and ${r.stockUpdates} stock update(s) synced.`
+      });
+      setTimeout(() => setFeedback(null), 6000);
+    } catch (err: any) {
+      setBulkImportError(err?.message || 'Bulk import failed.');
+    } finally {
+      setBulkImportBusy(false);
+    }
+  };
+
   const handleSaveCatalog = async (updatedCategories: Category[], updatedProducts: CMSProduct[]) => {
     try {
       const res = await fetch('/api/store-management/catalog', {
@@ -205,12 +371,36 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
     }
   };
 
+  const syncAutoSku = (nextCategory: string, nextType: string, previousBaseSku?: string) => {
+    const nextSku = generateSequentialSku(nextCategory, nextType, products, {
+      excludeProductId: editingProductId
+    });
+    setProdSku(nextSku);
+    const prevClean = (previousBaseSku || '').trim().toUpperCase();
+    if (prevClean && prevClean !== nextSku) {
+      setProdColorVariants((prev) =>
+        prev.map((v) => {
+          const curVarSku = (v.variantSku || '').trim().toUpperCase();
+          if (curVarSku.startsWith(`${prevClean}-`)) {
+            return { ...v, variantSku: `${nextSku}${curVarSku.slice(prevClean.length)}` };
+          }
+          return v;
+        })
+      );
+    }
+    return nextSku;
+  };
+
   const openAddProduct = () => {
+    const defaultCategory = categories[0]?.slug || 'men';
+    const defaultType = categories[0]?.productTypes[0] || 'Wallets';
+    const nextAutoSku = generateSequentialSku(defaultCategory, defaultType, products);
     setEditingProductId(null);
     setProdName('');
-    setProdCategory(categories[0]?.slug || 'men');
-    setProdType(categories[0]?.productTypes[0] || 'Wallets');
-    setProdSku(`BVL-NEW-${Math.floor(100 + Math.random() * 899)}`);
+    setProdCategory(defaultCategory);
+    setProdType(defaultType);
+    setProdSku(nextAutoSku);
+    setSkuManuallyEdited(false);
     setProdPrice(4500);
     setProdOfferPrice('');
     setProdDesc('');
@@ -221,6 +411,8 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
     setProdAllowCustomization(true);
     setProdAllowBioCactus(true);
     setProdCareKitIncluded(true);
+    setProdWarrantyPreset(DEFAULT_WARRANTY_OPTION);
+    setProdCustomWarranty('');
     setProdImages([DEFAULT_IMAGES[0].url, '', '', '']);
     setProdVideoUrl('');
     setProdColorVariants([]);
@@ -241,6 +433,7 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
     setProdCategory(p.category);
     setProdType(p.productType);
     setProdSku(p.sku);
+    setSkuManuallyEdited(true);
     setProdPrice(p.price);
     setProdOfferPrice(typeof p.offerPrice === 'number' && p.offerPrice > 0 ? String(p.offerPrice) : '');
     setProdDesc(p.description);
@@ -251,6 +444,14 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
     setProdAllowCustomization(p.allowCustomization !== false);
     setProdAllowBioCactus(p.allowBioCactus !== false);
     setProdCareKitIncluded(p.careKitIncluded !== false);
+    const existingWarranty = (p.warrantyOption || DEFAULT_WARRANTY_OPTION).trim();
+    if ((WARRANTY_OPTION_PRESETS as readonly string[]).includes(existingWarranty)) {
+      setProdWarrantyPreset(existingWarranty);
+      setProdCustomWarranty('');
+    } else {
+      setProdWarrantyPreset('__CUSTOM__');
+      setProdCustomWarranty(existingWarranty);
+    }
     const slots = toFourImageSlots(p);
     if (!slots[0]) slots[0] = DEFAULT_IMAGES[0].url;
     setProdImages(slots);
@@ -523,6 +724,15 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
     const variantPuneTotal = cleanedVariants.reduce((sum, v) => sum + v.puneStock, 0);
     const variantMumbaiTotal = cleanedVariants.reduce((sum, v) => sum + v.mumbaiStock, 0);
 
+    const resolvedWarrantyOption =
+      prodWarrantyPreset === '__CUSTOM__'
+        ? prodCustomWarranty.trim()
+        : prodWarrantyPreset.trim() || DEFAULT_WARRANTY_OPTION;
+    if (prodWarrantyPreset === '__CUSTOM__' && !resolvedWarrantyOption) {
+      setProductModalError('Please enter your custom warranty wording or choose a preset option.');
+      return;
+    }
+
     setProductModalError(null);
 
     const parsedFeatures = prodFeaturesText
@@ -574,6 +784,7 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
           allowCustomization: prodAllowCustomization,
           allowBioCactus: prodAllowBioCactus,
           careKitIncluded: prodCareKitIncluded,
+          warrantyOption: resolvedWarrantyOption,
           images: cleanImages,
           image: cleanImages[0] || '',
           ...(cleanVideoUrl ? { videoUrl: cleanVideoUrl } : {}),
@@ -615,6 +826,7 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
         allowCustomization: prodAllowCustomization,
         allowBioCactus: prodAllowBioCactus,
         careKitIncluded: prodCareKitIncluded,
+        warrantyOption: resolvedWarrantyOption,
         initialPuneStock: initPune,
         initialMumbaiStock: initMumbai
       };
@@ -766,7 +978,26 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={exportingCatalogFormat !== null}
+            onClick={() => handleExportCatalogue('xlsx')}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-[#221C16]/20 bg-white text-[#221C16] rounded hover:bg-[#FAF7F2] disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5 text-[#8B4513]" />
+            <span>{exportingCatalogFormat === 'xlsx' ? 'Exporting...' : 'Export (.xlsx)'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openBulkImportModal}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-[#8B4513]/30 bg-[#FAF7F2] text-[#8B4513] rounded hover:bg-[#F3ECE1]"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>Bulk Import</span>
+          </button>
+
           <button
             onClick={openAddCategoryModal}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-[#221C16]/20 text-[#221C16] rounded hover:bg-white"
@@ -1189,7 +1420,26 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
                   <label className="block text-[#5C4D3E] mb-1">Top-Level Category</label>
                   <select
                     value={prodCategory}
-                    onChange={(e) => setProdCategory(e.target.value)}
+                    onChange={(e) => {
+                      const nextCategory = e.target.value;
+                      const prevCatObj = categories.find((c) => c.slug === prodCategory);
+                      const nextCatObj = categories.find((c) => c.slug === nextCategory);
+                      const wasPresetType =
+                        !prodType.trim() ||
+                        Boolean(prevCatObj?.productTypes?.some((t) => t.toLowerCase() === prodType.trim().toLowerCase()));
+                      const nextType =
+                        !editingProductId && wasPresetType && nextCatObj?.productTypes?.[0]
+                          ? nextCatObj.productTypes[0]
+                          : prodType;
+
+                      setProdCategory(nextCategory);
+                      if (nextType !== prodType) {
+                        setProdType(nextType);
+                      }
+                      if (!editingProductId && !skuManuallyEdited) {
+                        syncAutoSku(nextCategory, nextType, prodSku);
+                      }
+                    }}
                     className="w-full px-3 py-1.5 border rounded bg-[#FAF7F2]"
                   >
                     {categories.map((cat) => (
@@ -1205,22 +1455,53 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
                   <input
                     type="text"
                     required
+                    list="catalog-product-type-suggestions"
                     placeholder="e.g. Briefcases / Wallets"
                     value={prodType}
-                    onChange={(e) => setProdType(e.target.value)}
+                    onChange={(e) => {
+                      const nextType = e.target.value;
+                      setProdType(nextType);
+                      if (!editingProductId && !skuManuallyEdited) {
+                        syncAutoSku(prodCategory, nextType, prodSku);
+                      }
+                    }}
                     className="w-full px-3 py-1.5 border rounded bg-[#FAF7F2]"
                   />
+                  <datalist id="catalog-product-type-suggestions">
+                    {(categories.find((c) => c.slug === prodCategory)?.productTypes || []).map((pt) => (
+                      <option key={pt} value={pt} />
+                    ))}
+                  </datalist>
                 </div>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div className="col-span-2 sm:col-span-1">
-                  <label className="block text-[#5C4D3E] mb-1">SKU</label>
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="text-[#5C4D3E]">SKU</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        syncAutoSku(prodCategory, prodType, prodSku);
+                        if (!editingProductId) {
+                          setSkuManuallyEdited(false);
+                        }
+                      }}
+                      title="Generate next sequential SKU from Category & Product Type"
+                      className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#8B6B2E] hover:text-[#221C16] transition-colors"
+                    >
+                      <RefreshCw className="w-2.5 h-2.5" />
+                      <span>{!editingProductId && !skuManuallyEdited ? 'Auto' : 'Auto-SKU'}</span>
+                    </button>
+                  </div>
                   <input
                     type="text"
                     required
                     value={prodSku}
-                    onChange={(e) => setProdSku(e.target.value)}
+                    onChange={(e) => {
+                      setProdSku(e.target.value);
+                      setSkuManuallyEdited(true);
+                    }}
                     className="w-full px-3 py-1.5 border rounded font-mono bg-[#FAF7F2]"
                   />
                 </div>
@@ -2095,6 +2376,37 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
                     <span>Includes Beeswax Care Kit</span>
                   </label>
                 </div>
+
+                <div className="pt-2 border-t border-[#221C16]/10 space-y-2">
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5C4D3E]">
+                    Warranty Registration Option
+                  </label>
+                  <select
+                    value={prodWarrantyPreset}
+                    onChange={(e) => setProdWarrantyPreset(e.target.value)}
+                    className="w-full px-3 py-1.5 border rounded bg-white text-xs text-[#16120E]"
+                  >
+                    {WARRANTY_OPTION_PRESETS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                    <option value="__CUSTOM__">Custom Warranty</option>
+                  </select>
+                  {prodWarrantyPreset === '__CUSTOM__' && (
+                    <input
+                      type="text"
+                      maxLength={200}
+                      value={prodCustomWarranty}
+                      onChange={(e) => setProdCustomWarranty(e.target.value)}
+                      placeholder="e.g., 3-Year Bespoke Leather & Stitch Warranty"
+                      className="w-full px-3 py-1.5 border rounded bg-white text-xs text-[#16120E]"
+                    />
+                  )}
+                  <p className="text-[10px] text-[#5C4D3E]">
+                    Printed directly on GST Tax Invoices with a unique registration ID (WRN-Order-Item) and auto-enrolled in the patron&apos;s My Atelier warranties.
+                  </p>
+                </div>
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t">
@@ -2149,6 +2461,181 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({ catalog, authTok
                 className="px-4 py-1.5 bg-red-800 text-white font-semibold rounded hover:bg-red-900"
               >
                 Remove Piece
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Bulk Catalogue Excel / CSV Import */}
+      {showBulkImportModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#16120E]/70 backdrop-blur-sm">
+          <div className="bg-white rounded-xl border border-[#221C16]/15 p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto space-y-5 shadow-2xl text-xs">
+            <div className="flex items-start justify-between gap-3 border-b border-[#221C16]/10 pb-3">
+              <div>
+                <div className="text-[10px] font-mono uppercase tracking-widest text-[#8B4513]">
+                  Bulk Catalogue &amp; Inventory Sync
+                </div>
+                <h3 className="font-display text-xl font-bold text-[#16120E] mt-0.5">
+                  Import Price, Tax, Warranty &amp; Stock Updates
+                </h3>
+                <p className="text-[#5C4D3E] mt-1">
+                  Export your current catalogue first, update MRP, Offer Price, HSN, GST %, Warranty, or Pune/Mumbai stock in Excel, then upload to preview and apply in one step.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBulkImportModal(false)}
+                className="p-1 text-[#5C4D3E] hover:text-[#16120E]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 p-3 rounded-lg bg-[#FAF7F2] border border-[#221C16]/10">
+              <span className="text-[11px] font-medium text-[#5C4D3E] mr-auto">
+                Step 1: Download current catalogue sheet as your editing template
+              </span>
+              <button
+                type="button"
+                disabled={exportingCatalogFormat !== null}
+                onClick={() => handleExportCatalogue('xlsx')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white border border-[#221C16]/20 rounded text-[11px] font-semibold text-[#16120E] hover:bg-[#F3ECE1]"
+              >
+                <Download className="w-3.5 h-3.5 text-[#8B4513]" />
+                <span>Download .xlsx</span>
+              </button>
+              <button
+                type="button"
+                disabled={exportingCatalogFormat !== null}
+                onClick={() => handleExportCatalogue('csv')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white border border-[#221C16]/20 rounded text-[11px] font-semibold text-[#16120E] hover:bg-[#F3ECE1]"
+              >
+                <Download className="w-3.5 h-3.5 text-[#5C4D3E]" />
+                <span>Download .csv</span>
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block font-semibold text-[#16120E]">
+                Step 2: Upload Edited Spreadsheet (.xlsx, .xls, or .csv)
+              </label>
+              <div className="flex items-center gap-3">
+                <input
+                  ref={bulkFileInputRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={handleBulkFileSelected}
+                  disabled={bulkImportBusy}
+                  className="block w-full text-xs text-[#5C4D3E] file:mr-3 file:py-1.5 file:px-3 file:rounded file:border file:border-[#221C16]/20 file:text-xs file:font-semibold file:bg-[#221C16] file:text-[#FAF7F2] hover:file:bg-[#342B22]"
+                />
+                {bulkImportBusy && <Loader2 className="w-4 h-4 animate-spin text-[#8B4513] shrink-0" />}
+              </div>
+              {bulkImportFilename && (
+                <div className="text-[11px] font-mono text-[#5C4D3E]">
+                  Loaded: <span className="font-semibold text-[#16120E]">{bulkImportFilename}</span>
+                </div>
+              )}
+            </div>
+
+            {bulkImportError && (
+              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-900 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{bulkImportError}</span>
+              </div>
+            )}
+
+            {bulkImportPreview && (
+              <div className="space-y-4 border-t border-[#221C16]/10 pt-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono">
+                  <div className="p-2.5 rounded bg-[#FAF7F2] border border-[#221C16]/10">
+                    <div className="text-[10px] uppercase text-[#5C4D3E]">Rows Scanned</div>
+                    <div className="text-base font-bold text-[#16120E]">{bulkImportPreview.totalRowsRead}</div>
+                  </div>
+                  <div className="p-2.5 rounded bg-emerald-50 border border-emerald-200">
+                    <div className="text-[10px] uppercase text-emerald-800">Products / Variants</div>
+                    <div className="text-base font-bold text-emerald-950">
+                      {bulkImportPreview.productsUpdated} / {bulkImportPreview.variantsUpdated + bulkImportPreview.variantsAdded}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded bg-amber-50 border border-amber-200">
+                    <div className="text-[10px] uppercase text-amber-800">Price / Stock Edits</div>
+                    <div className="text-base font-bold text-amber-950">
+                      {bulkImportPreview.priceUpdates} / {bulkImportPreview.stockUpdates}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded bg-red-50 border border-red-200">
+                    <div className="text-[10px] uppercase text-red-800">Skipped / Errors</div>
+                    <div className="text-base font-bold text-red-950">{bulkImportPreview.skippedRows}</div>
+                  </div>
+                </div>
+
+                {bulkImportPreview.changes.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <div className="font-semibold text-[#16120E]">
+                      Detected Changes ({bulkImportPreview.changes.length} item{bulkImportPreview.changes.length === 1 ? '' : 's'})
+                    </div>
+                    <div className="max-h-48 overflow-y-auto border border-[#221C16]/10 rounded-lg divide-y divide-[#221C16]/5">
+                      {bulkImportPreview.changes.slice(0, 40).map((ch, idx) => (
+                        <div key={`${ch.sku}-${ch.variantSku || idx}`} className="p-2.5 flex flex-col gap-0.5">
+                          <div className="font-semibold text-[#16120E]">
+                            {ch.productName}{' '}
+                            <span className="font-mono text-[10px] text-[#8B4513]">
+                              ({ch.variantSku || ch.sku})
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-mono text-[#5C4D3E]">
+                            {ch.changes.join(' · ')}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-lg bg-[#FAF7F2] border border-[#221C16]/10 text-[#5C4D3E]">
+                    No differences detected compared to the live catalogue.
+                  </div>
+                )}
+
+                {bulkImportPreview.errors.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="font-semibold text-red-900">
+                      Row Validation Warnings ({bulkImportPreview.errors.length})
+                    </div>
+                    <div className="max-h-32 overflow-y-auto border border-red-200 bg-red-50/60 rounded-lg p-2 space-y-1 font-mono text-[11px] text-red-900">
+                      {bulkImportPreview.errors.slice(0, 20).map((err, i) => (
+                        <div key={i}>
+                          Row {err.rowNumber} ({err.sku}): {err.message}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-[#221C16]/10">
+              <button
+                type="button"
+                onClick={() => setShowBulkImportModal(false)}
+                className="px-3.5 py-1.5 border border-[#221C16]/20 rounded text-[#5C4D3E] hover:bg-[#FAF7F2]"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={
+                  bulkImportBusy ||
+                  !bulkImportPreview ||
+                  (bulkImportPreview.productsUpdated === 0 &&
+                    bulkImportPreview.variantsUpdated === 0 &&
+                    bulkImportPreview.variantsAdded === 0 &&
+                    bulkImportPreview.safetyStockUpdates === 0)
+                }
+                onClick={handleCommitBulkImport}
+                className="px-4 py-1.5 bg-[#221C16] text-[#FAF7F2] font-semibold rounded hover:bg-[#342B22] disabled:opacity-40"
+              >
+                {bulkImportBusy ? 'Applying...' : 'Confirm & Apply Bulk Update'}
               </button>
             </div>
           </div>

@@ -528,6 +528,7 @@ class MySQLAdapter {
         allow_customization TINYINT(1) NOT NULL DEFAULT 1,
         allow_bio_cactus TINYINT(1) NOT NULL DEFAULT 1,
         care_kit_included TINYINT(1) NOT NULL DEFAULT 1,
+        warranty_option VARCHAR(255) NOT NULL DEFAULT '2-Year Solid Brass Hardware Warranty',
         seo_json LONGTEXT NULL,
         color_variants_json LONGTEXT NULL,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
@@ -599,6 +600,8 @@ class MySQLAdapter {
         delivered_at DATETIME NULL,
         invoice_number VARCHAR(64) NULL,
         is_gst_invoice_generated TINYINT(1) NOT NULL DEFAULT 0,
+        buyer_company_name VARCHAR(191) NULL,
+        buyer_gstin VARCHAR(32) NULL,
         loyalty_points_redeemed INT NOT NULL DEFAULT 0,
         loyalty_discount_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
         loyalty_points_earned INT NOT NULL DEFAULT 0,
@@ -635,6 +638,8 @@ class MySQLAdapter {
         product_id VARCHAR(64) NOT NULL,
         product_name VARCHAR(255) NOT NULL,
         hardware_serial VARCHAR(128) NOT NULL,
+        warranty_option VARCHAR(255) NULL DEFAULT NULL,
+        warranty_reg_id VARCHAR(128) NULL DEFAULT NULL,
         warranty_period_years INT NOT NULL DEFAULT 2,
         start_date DATETIME NOT NULL,
         expiry_date DATETIME NOT NULL,
@@ -730,6 +735,7 @@ class MySQLAdapter {
         invoice_number VARCHAR(64) NOT NULL UNIQUE,
         order_id VARCHAR(64) NOT NULL,
         customer_id VARCHAR(64) NOT NULL,
+        buyer_company_name VARCHAR(191) NULL,
         customer_gstin VARCHAR(32) NULL,
         supplier_gstin VARCHAR(32) NOT NULL,
         invoice_date DATETIME NOT NULL,
@@ -874,6 +880,12 @@ class MySQLAdapter {
     await this.ensureColumn(conn, 'bvl_catalog_products', 'offer_price', 'DECIMAL(12,2) NULL DEFAULT NULL');
     await this.ensureColumn(conn, 'bvl_catalog_products', 'video_url', 'TEXT NULL');
     await this.ensureColumn(conn, 'bvl_catalog_products', 'allow_bio_cactus', 'TINYINT(1) NOT NULL DEFAULT 1');
+    await this.ensureColumn(
+      conn,
+      'bvl_catalog_products',
+      'warranty_option',
+      "VARCHAR(255) NOT NULL DEFAULT '2-Year Solid Brass Hardware Warranty'"
+    );
     await this.ensureColumn(conn, 'bvl_catalog_products', 'seo_json', 'LONGTEXT NULL');
     await this.ensureColumn(conn, 'bvl_catalog_products', 'color_variants_json', 'LONGTEXT NULL');
     await this.ensureColumn(conn, 'bvl_catalog_products', 'gst_rate', 'DECIMAL(5,4) NULL DEFAULT NULL', true);
@@ -884,6 +896,8 @@ class MySQLAdapter {
       "ENUM('EVERYDAY_CARRY', 'TRANSIT_FOLIOS', 'LIFETIME_HEIRLOOM_CARE') NOT NULL DEFAULT 'EVERYDAY_CARRY'",
       true
     );
+    await this.ensureColumn(conn, 'bvl_warranties', 'warranty_option', 'VARCHAR(255) NULL DEFAULT NULL');
+    await this.ensureColumn(conn, 'bvl_warranties', 'warranty_reg_id', 'VARCHAR(128) NULL DEFAULT NULL');
 
     // bvl_inventory id column
     await this.ensureColumn(conn, 'bvl_inventory', 'id', "VARCHAR(64) NOT NULL DEFAULT ''");
@@ -930,6 +944,8 @@ class MySQLAdapter {
     await this.ensureColumn(conn, 'bvl_orders', 'estimated_delivery_date', 'DATETIME NULL');
     await this.ensureColumn(conn, 'bvl_orders', 'delivered_at', 'DATETIME NULL');
     await this.ensureColumn(conn, 'bvl_orders', 'is_gst_invoice_generated', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await this.ensureColumn(conn, 'bvl_orders', 'buyer_company_name', 'VARCHAR(191) NULL');
+    await this.ensureColumn(conn, 'bvl_orders', 'buyer_gstin', 'VARCHAR(32) NULL');
     await this.ensureColumn(conn, 'bvl_orders', 'loyalty_points_redeemed', 'INT NOT NULL DEFAULT 0');
     await this.ensureColumn(conn, 'bvl_orders', 'loyalty_discount_amount', 'DECIMAL(12,2) NOT NULL DEFAULT 0');
     await this.ensureColumn(conn, 'bvl_orders', 'loyalty_points_earned', 'INT NOT NULL DEFAULT 0');
@@ -941,6 +957,7 @@ class MySQLAdapter {
       "ENUM('PENDING', 'CREDITED', 'VOIDED') NULL DEFAULT NULL"
     );
     await this.ensureColumn(conn, 'bvl_orders', 'updated_at', 'DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP');
+    await this.ensureColumn(conn, 'bvl_gst_invoices', 'buyer_company_name', 'VARCHAR(191) NULL');
 
     // bvl_customer_addresses recipient, phone & timestamp upgrades
     await this.ensureColumn(conn, 'bvl_customer_addresses', 'recipient_name', "VARCHAR(191) NOT NULL DEFAULT ''");
@@ -1056,6 +1073,31 @@ class MySQLAdapter {
       }
 
       const hydrated: any = baseState ? { ...baseState } : {};
+      // Guarantee every expected collection array exists on fresh/partial MySQL databases
+      const requiredStateArrays = [
+        'customers',
+        'addresses',
+        'orders',
+        'hotStampingVectors',
+        'warranties',
+        'careKitDispatches',
+        'corporateGiftingLeads',
+        'supportTickets',
+        'carts',
+        'inventory',
+        'billOfMaterials',
+        'gstInvoices',
+        'gstCreditNotes',
+        'auditLogs',
+        'processedWebhookIds',
+        'marketingSpends',
+        'loyaltyTransactions'
+      ];
+      for (const key of requiredStateArrays) {
+        if (!Array.isArray(hydrated[key])) {
+          hydrated[key] = [];
+        }
+      }
 
       if (cfgRows && cfgRows.length > 0) {
         const cfgRow = cfgRows[0];
@@ -1148,8 +1190,14 @@ class MySQLAdapter {
             discountOrdersCount: Number(c.discount_orders_count ?? fallback.discountOrdersCount ?? 0),
             loyaltyPoints: Number(c.loyalty_points ?? 0),
             storeCreditBalance: Number(c.store_credit_balance ?? 0),
-            tags: safeJsonParse(c.tags_json, fallback.tags || []),
-            wishlist: safeJsonParse(c.wishlist_json, fallback.wishlist || []),
+            tags: (() => {
+              const parsed = safeJsonParse(c.tags_json, Array.isArray(fallback.tags) ? fallback.tags : []);
+              return Array.isArray(parsed) ? parsed : [];
+            })(),
+            wishlist: (() => {
+              const parsed = safeJsonParse(c.wishlist_json, Array.isArray(fallback.wishlist) ? fallback.wishlist : []);
+              return Array.isArray(parsed) ? parsed : [];
+            })(),
             ...(c.utm_source ? { utmSource: c.utm_source } : {}),
             ...(c.utm_medium ? { utmMedium: c.utm_medium } : {}),
             acquisitionCost: Number(c.acquisition_cost ?? fallback.acquisitionCost ?? 0),
@@ -1200,6 +1248,8 @@ class MySQLAdapter {
                   pincode: defAddr.pincode
                 }
               : {}),
+            wishlist: Array.isArray(c.wishlist) ? c.wishlist : [],
+            tags: Array.isArray(c.tags) ? c.tags : [],
             addresses: custAddrs
           };
         });
@@ -1273,6 +1323,12 @@ class MySQLAdapter {
             ...(o.delivered_at ? { deliveredAt: toIsoString(o.delivered_at) } : fallback.deliveredAt ? { deliveredAt: fallback.deliveredAt } : {}),
             ...(o.invoice_number ? { invoiceNumber: o.invoice_number } : {}),
             isGstInvoiceGenerated: Boolean(o.is_gst_invoice_generated ?? Boolean(o.invoice_number)),
+            ...(o.buyer_company_name || fallback.buyerCompanyName
+              ? { buyerCompanyName: o.buyer_company_name || fallback.buyerCompanyName }
+              : {}),
+            ...(o.buyer_gstin || fallback.buyerGstin
+              ? { buyerGstin: o.buyer_gstin || fallback.buyerGstin }
+              : {}),
             ...(Number(o.loyalty_points_redeemed ?? fallback.loyaltyPointsRedeemed ?? 0) > 0
               ? { loyaltyPointsRedeemed: Number(o.loyalty_points_redeemed ?? fallback.loyaltyPointsRedeemed ?? 0) }
               : {}),
@@ -1320,6 +1376,8 @@ class MySQLAdapter {
           productId: w.product_id,
           productName: w.product_name,
           hardwareSerial: w.hardware_serial,
+          ...(w.warranty_option ? { warrantyOption: String(w.warranty_option) } : {}),
+          ...(w.warranty_reg_id ? { warrantyRegId: String(w.warranty_reg_id) } : {}),
           warrantyPeriodYears: Number(w.warranty_period_years),
           startDate: toIsoString(w.start_date),
           expiryDate: toIsoString(w.expiry_date),
@@ -1417,6 +1475,7 @@ class MySQLAdapter {
           invoiceNumber: i.invoice_number,
           orderId: i.order_id,
           customerId: i.customer_id,
+          ...(i.buyer_company_name ? { buyerCompanyName: i.buyer_company_name } : {}),
           ...(i.customer_gstin ? { customerGstin: i.customer_gstin } : {}),
           supplierGstin: i.supplier_gstin,
           invoiceDate: toIsoString(i.invoice_date),
@@ -1787,10 +1846,11 @@ class MySQLAdapter {
            total_amount, payment_gateway, payment_id, payment_status, items_json,
            shipping_address_json, billing_address_json, awb_number, courier_partner,
            courier_status, estimated_delivery_date, delivered_at, invoice_number, is_gst_invoice_generated,
+           buyer_company_name, buyer_gstin,
            loyalty_points_redeemed, loyalty_discount_amount, loyalty_points_earned,
            loyalty_points_credited_at, loyalty_credit_status, created_at, updated_at
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            order_number = VALUES(order_number),
            customer_name = VALUES(customer_name),
@@ -1816,6 +1876,8 @@ class MySQLAdapter {
            delivered_at = VALUES(delivered_at),
            invoice_number = VALUES(invoice_number),
            is_gst_invoice_generated = VALUES(is_gst_invoice_generated),
+           buyer_company_name = VALUES(buyer_company_name),
+           buyer_gstin = VALUES(buyer_gstin),
            loyalty_points_redeemed = VALUES(loyalty_points_redeemed),
            loyalty_discount_amount = VALUES(loyalty_discount_amount),
            loyalty_points_earned = VALUES(loyalty_points_earned),
@@ -1850,6 +1912,8 @@ class MySQLAdapter {
           ord.deliveredAt ? toMySQLDate(ord.deliveredAt) : null,
           ord.invoiceNumber || null,
           ord.isGstInvoiceGenerated ? 1 : 0,
+          ord.buyerCompanyName || null,
+          ord.buyerGstin || null,
           ord.loyaltyPointsRedeemed ?? 0,
           ord.loyaltyDiscountAmount ?? 0,
           ord.loyaltyPointsEarned ?? 0,
@@ -1894,9 +1958,11 @@ class MySQLAdapter {
     for (const w of warrantyList) {
       await conn.query(
         `INSERT INTO bvl_warranties
-           (id, customer_id, customer_name, order_id, product_id, product_name, hardware_serial, warranty_period_years, start_date, expiry_date, status, claim_count, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           (id, customer_id, customer_name, order_id, product_id, product_name, hardware_serial, warranty_option, warranty_reg_id, warranty_period_years, start_date, expiry_date, status, claim_count, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
+           warranty_option = VALUES(warranty_option),
+           warranty_reg_id = VALUES(warranty_reg_id),
            status = VALUES(status),
            claim_count = VALUES(claim_count)`,
         [
@@ -1907,6 +1973,8 @@ class MySQLAdapter {
           w.productId,
           w.productName || '',
           w.hardwareSerial || '',
+          w.warrantyOption || null,
+          w.warrantyRegId || null,
           w.warrantyPeriodYears ?? 2,
           toMySQLDate(w.startDate),
           toMySQLDate(w.expiryDate),
@@ -2064,12 +2132,13 @@ class MySQLAdapter {
     for (const inv of invoiceList) {
       await conn.query(
         `INSERT INTO bvl_gst_invoices
-           (id, invoice_number, order_id, customer_id, customer_gstin, supplier_gstin, invoice_date, supply_state, place_of_supply, is_inter_state, taxable_value, cgst_amount, sgst_amount, igst_amount, total_invoice_amount, status, pdf_url)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           (id, invoice_number, order_id, customer_id, buyer_company_name, customer_gstin, supplier_gstin, invoice_date, supply_state, place_of_supply, is_inter_state, taxable_value, cgst_amount, sgst_amount, igst_amount, total_invoice_amount, status, pdf_url)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            invoice_number = VALUES(invoice_number),
            order_id = VALUES(order_id),
            customer_id = VALUES(customer_id),
+           buyer_company_name = VALUES(buyer_company_name),
            customer_gstin = VALUES(customer_gstin),
            supplier_gstin = VALUES(supplier_gstin),
            invoice_date = VALUES(invoice_date),
@@ -2088,6 +2157,7 @@ class MySQLAdapter {
           inv.invoiceNumber,
           inv.orderId,
           inv.customerId,
+          inv.buyerCompanyName || null,
           inv.customerGstin || null,
           inv.supplierGstin,
           toMySQLDate(inv.invoiceDate),
@@ -2314,6 +2384,38 @@ class MySQLAdapter {
     }
   }
 
+  /**
+   * Master Super-Admin Sandbox Reset:
+   * Clears all transactional orders, GST invoices, credit notes, warranties, care kits,
+   * personalization vectors, and carts across all normalized MySQL tables and overwrites
+   * bvl_app_state atomically in a single transaction.
+   */
+  public async resetTransactionalData(state: any): Promise<void> {
+    if (!this.isConnected()) return;
+
+    const conn = await this.pool!.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.query(`DELETE FROM bvl_gst_credit_notes`);
+      await conn.query(`DELETE FROM bvl_gst_invoices`);
+      await conn.query(`DELETE FROM bvl_warranties`);
+      await conn.query(`DELETE FROM bvl_care_kits`);
+      await conn.query(`DELETE FROM bvl_hot_stamping_vectors`);
+      await conn.query(`DELETE FROM bvl_carts`);
+      await conn.query(`DELETE FROM bvl_orders`);
+      await this.syncStateWithConnection(conn, state);
+      await conn.commit();
+      this.lastError = null;
+      this.lastSyncAt = new Date().toISOString();
+    } catch (err: any) {
+      await conn.rollback().catch(() => {});
+      this.lastError = err.message;
+      throw new Error(`MySQL transactional data reset failed: ${err.message}`);
+    } finally {
+      conn.release();
+    }
+  }
+
   public async saveStateSnapshot(state: any, connOverride?: mysql.PoolConnection): Promise<void> {
     if (!connOverride && !this.isConnected()) return;
 
@@ -2399,6 +2501,10 @@ class MySQLAdapter {
               ? Boolean(row.allow_bio_cactus)
               : true,
           careKitIncluded: Boolean(row.care_kit_included),
+          warrantyOption:
+            typeof row.warranty_option === 'string' && row.warranty_option.trim()
+              ? row.warranty_option.trim()
+              : '2-Year Solid Brass Hardware Warranty',
           ...(parsedSeo && typeof parsedSeo === 'object' ? { seo: parsedSeo } : {}),
           ...(Array.isArray(parsedColorVariants) && parsedColorVariants.length > 0
             ? { colorVariants: parsedColorVariants }
@@ -2478,16 +2584,22 @@ class MySQLAdapter {
                   colorName: v.colorName,
                   colorHex: v.colorHex,
                   ...(v.imageUrl ? { imageUrl: v.imageUrl } : {}),
+                  ...(Array.isArray(v.images) && v.images.length > 0 ? { images: v.images.slice(0, 4) } : {}),
+                  ...(v.videoUrl ? { videoUrl: v.videoUrl } : {}),
                   puneStock: Math.max(0, Math.floor(Number(v.puneStock) || 0)),
                   mumbaiStock: Math.max(0, Math.floor(Number(v.mumbaiStock) || 0)),
                   ...(v.isDefault ? { isDefault: true } : {})
                 }))
               )
             : null;
+        const cleanWarrantyOption =
+          typeof prod.warrantyOption === 'string' && prod.warrantyOption.trim().length > 0
+            ? prod.warrantyOption.trim().slice(0, 255)
+            : '2-Year Solid Brass Hardware Warranty';
 
         await conn.query(
-          `INSERT INTO bvl_catalog_products (id, category, product_type, name, sku, price, offer_price, currency, description, features_json, images_json, video_url, hsn_code, gst_rate, solution_engine, allow_customization, care_kit_included, allow_bio_cactus, seo_json, color_variants_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO bvl_catalog_products (id, category, product_type, name, sku, price, offer_price, currency, description, features_json, images_json, video_url, hsn_code, gst_rate, solution_engine, allow_customization, care_kit_included, allow_bio_cactus, warranty_option, seo_json, color_variants_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON DUPLICATE KEY UPDATE
              category = VALUES(category),
              product_type = VALUES(product_type),
@@ -2506,6 +2618,7 @@ class MySQLAdapter {
              allow_customization = VALUES(allow_customization),
              care_kit_included = VALUES(care_kit_included),
              allow_bio_cactus = VALUES(allow_bio_cactus),
+             warranty_option = VALUES(warranty_option),
              seo_json = VALUES(seo_json),
              color_variants_json = VALUES(color_variants_json)`,
           [
@@ -2527,6 +2640,7 @@ class MySQLAdapter {
             prod.allowCustomization !== false ? 1 : 0,
             prod.careKitIncluded !== false ? 1 : 0,
             prod.allowBioCactus !== false ? 1 : 0,
+            cleanWarrantyOption,
             cleanSeoJson,
             cleanColorVariantsJson
           ]

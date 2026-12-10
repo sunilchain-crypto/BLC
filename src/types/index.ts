@@ -130,6 +130,8 @@ export interface OrderItem {
   gstRate: number;
   taxAmount: number;
   lineTotal: number;
+  warrantyOption?: string;
+  warrantyRegId?: string;
 }
 
 export interface Order {
@@ -167,6 +169,8 @@ export interface Order {
   updatedAt: string;
   invoiceNumber?: string;
   isGstInvoiceGenerated: boolean;
+  buyerCompanyName?: string;
+  buyerGstin?: string;
   loyaltyPointsRedeemed?: number;
   loyaltyDiscountAmount?: number;
   loyaltyPointsEarned?: number;
@@ -195,6 +199,8 @@ export interface WarrantyRegistration {
   productId: string;
   productName: string;
   hardwareSerial: string;
+  warrantyOption?: string;
+  warrantyRegId?: string;
   warrantyPeriodYears: number;
   startDate: string;
   expiryDate: string;
@@ -215,6 +221,52 @@ export interface CareKitDispatch {
   digitalGuideSent: boolean;
 }
 
+export type ProductReviewStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface ProductReview {
+  id: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  orderId: string;
+  orderNumber: string;
+  customerId: string;
+  customerName: string;
+  colorName?: string;
+  rating: number;
+  title: string;
+  comment: string;
+  patinaAgeLabel?: string;
+  photoUrls: string[];
+  verifiedPurchase: boolean;
+  status: ProductReviewStatus;
+  moderationNote?: string;
+  moderatedBy?: string;
+  moderatedAt?: string;
+  createdAt: string;
+}
+
+export interface ProductReviewSummary {
+  productId: string;
+  count: number;
+  averageRating: number;
+}
+
+export interface BackInStockAlert {
+  id: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  variantId?: string;
+  variantSku?: string;
+  colorName?: string;
+  email?: string;
+  whatsapp?: string;
+  status: 'WAITING' | 'NOTIFIED';
+  createdAt: string;
+  notifiedAt?: string;
+}
+
 export interface CorporateGiftingLeadItem {
   sku: string;
   productId?: string;
@@ -228,6 +280,7 @@ export interface CorporateGiftingLeadItem {
   colorHex?: string;
   monogramInitials?: string;
   foilType?: 'BLIND' | 'GOLD_FOIL' | 'SILVER_FOIL';
+  warrantyOption?: string;
 }
 
 export interface CorporateGiftingLead {
@@ -306,6 +359,15 @@ export interface ProductColorVariant {
   inStock?: boolean;
 }
 
+export const DEFAULT_WARRANTY_OPTION = '2-Year Solid Brass Hardware Warranty';
+
+export const WARRANTY_OPTION_PRESETS = [
+  'No Warranty',
+  '1-Year Craftsmanship & Stitching Warranty',
+  '2-Year Solid Brass Hardware Warranty',
+  '5-Year Heirloom Leather & Hardware Warranty'
+] as const;
+
 export interface Product {
   id: string;
   category: string;
@@ -331,6 +393,7 @@ export interface Product {
   allowCustomization: boolean;
   allowBioCactus?: boolean;
   careKitIncluded: boolean;
+  warrantyOption?: string;
   seo?: SeoMetadata;
   colorVariants?: ProductColorVariant[];
 }
@@ -464,6 +527,7 @@ export interface GSTInvoice {
   invoiceNumber: string;
   orderId: string;
   customerId: string;
+  buyerCompanyName?: string;
   customerGstin?: string;
   supplierGstin: string;
   invoiceDate: string;

@@ -1,12 +1,15 @@
 import React, { useState, useEffect } from 'react';
-import { MessageSquare, Mail, MessageCircle, Send, CreditCard, CheckCircle2, Clock } from 'lucide-react';
+import { MessageSquare, Mail, MessageCircle, Send, CreditCard, CheckCircle2, Clock, Star } from 'lucide-react';
 import { SupportTicket } from '../types/index.ts';
+import { ReviewModerationPanel } from './ReviewModerationPanel.tsx';
 
 interface OmnichannelInboxProps {
   authToken: string;
 }
 
 export const OmnichannelInbox: React.FC<OmnichannelInboxProps> = ({ authToken }) => {
+  const [activeSection, setActiveSection] = useState<'tickets' | 'reviews'>('tickets');
+  const [pendingReviewCount, setPendingReviewCount] = useState<number>(0);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [selectedTicketId, setSelectedTicketId] = useState<string>('tkt_01');
   const [replyText, setReplyText] = useState('');
@@ -38,6 +41,18 @@ export const OmnichannelInbox: React.FC<OmnichannelInboxProps> = ({ authToken })
 
   useEffect(() => {
     fetchTickets();
+    if (authToken) {
+      fetch('/api/admin/reviews?status=PENDING', {
+        headers: { Authorization: `Bearer ${authToken}` }
+      })
+        .then((r) => r.json())
+        .then((d) => {
+          if (d?.success && d?.counts && typeof d.counts.pending === 'number') {
+            setPendingReviewCount(d.counts.pending);
+          }
+        })
+        .catch(() => {});
+    }
   }, [authToken]);
 
   const selectedTicket = tickets.find((t) => t.id === selectedTicketId) || tickets[0];
@@ -140,11 +155,47 @@ export const OmnichannelInbox: React.FC<OmnichannelInboxProps> = ({ authToken })
             Omnichannel Patron Inbox & Ticketing
           </h1>
           <p className="text-xs text-[#5C4D3E] mt-1">
-            Consolidated WhatsApp Business API, SMTP email replies (support@bharatvarshcrafts.com), and server-generated Razorpay/Stripe payment links.
+            Consolidated WhatsApp Business API, SMTP email replies (support@bharatvarshcrafts.com), verified patron review moderation, and payment links.
           </p>
+        </div>
+
+        <div className="flex items-center gap-1.5 p-1 bg-[#EBE4D5]/70 rounded-lg self-start md:self-auto">
+          <button
+            type="button"
+            onClick={() => setActiveSection('tickets')}
+            className={`px-3.5 py-1.5 rounded text-xs font-semibold transition-colors flex items-center gap-1.5 ${
+              activeSection === 'tickets'
+                ? 'bg-[#221C16] text-[#FAF7F2] shadow-xs'
+                : 'text-[#5C4D3E] hover:text-[#16120E]'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span>Support Tickets</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSection('reviews')}
+            className={`px-3.5 py-1.5 rounded text-xs font-semibold transition-colors flex items-center gap-1.5 ${
+              activeSection === 'reviews'
+                ? 'bg-[#221C16] text-[#FAF7F2] shadow-xs'
+                : 'text-[#5C4D3E] hover:text-[#16120E]'
+            }`}
+          >
+            <Star className="w-3.5 h-3.5 text-[#C5A059]" />
+            <span>Verified Reviews</span>
+            {pendingReviewCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-[#C5A059] text-[#16120E] font-mono text-[10px] font-bold">
+                {pendingReviewCount}
+              </span>
+            )}
+          </button>
         </div>
       </div>
 
+      {activeSection === 'reviews' ? (
+        <ReviewModerationPanel authToken={authToken} />
+      ) : (
+      <>
       {replyError && (
         <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 flex items-center justify-between gap-2">
           <span>{replyError}</span>
@@ -361,6 +412,8 @@ export const OmnichannelInbox: React.FC<OmnichannelInboxProps> = ({ authToken })
           )}
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 };

@@ -181,7 +181,11 @@ export const PatronPortalView: React.FC<PatronPortalViewProps> = ({
     }
   };
 
-  const activeWishlist: EnrichedWishlistItem[] = wishlistItems ?? overview?.wishlist ?? [];
+  const activeWishlist: EnrichedWishlistItem[] = Array.isArray(wishlistItems)
+    ? wishlistItems
+    : Array.isArray(overview?.wishlist)
+    ? overview.wishlist
+    : [];
 
   return (
     <div className="max-w-7xl mx-auto px-6 py-8 space-y-8">
@@ -1036,16 +1040,16 @@ export const PatronPortalView: React.FC<PatronPortalViewProps> = ({
             </div>
           )}
 
-          {/* SECTION 3: 2-YEAR SOLID BRASS HARDWARE WARRANTIES & MONOGRAMS */}
+          {/* SECTION 3: REGISTERED PRODUCT WARRANTIES & MONOGRAMS */}
           {section === 'WARRANTIES' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="p-6 bg-white rounded-xl border border-[#221C16]/10 shadow-sm space-y-4">
                 <h2 className="font-display text-lg font-bold text-[#16120E]">
-                  2-Year Solid Brass Hardware Warranties
+                  Registered Product Warranties
                 </h2>
                 {overview.warranties.length === 0 ? (
                   <p className="text-xs text-[#5C4D3E]">
-                    Warranty certificates register automatically upon every Bharatvarsh hardware-fitted leather commission.
+                    Warranty certificates register automatically upon eligible Bharatvarsh leather commissions and appear on your GST Tax Invoice.
                   </p>
                 ) : (
                   <div className="space-y-3 text-xs">
@@ -1055,11 +1059,14 @@ export const PatronPortalView: React.FC<PatronPortalViewProps> = ({
                           <span className="font-bold text-[#16120E]">{w.productName}</span>
                           <span className="font-mono text-[11px] font-semibold text-[#1B332A]">{w.status}</span>
                         </div>
-                        <div className="font-mono text-[11px] text-[#5C4D3E]">
-                          Hardware Serial: <strong className="text-[#16120E]">{w.hardwareSerial}</strong>
+                        <div className="text-[11px] font-semibold text-[#8B4513]">
+                          {w.warrantyOption || '2-Year Solid Brass Hardware Warranty'}
                         </div>
                         <div className="font-mono text-[11px] text-[#5C4D3E]">
-                          Valid: {w.startDate.slice(0, 10)} to {w.expiryDate.slice(0, 10)} ({w.warrantyPeriodYears} Years)
+                          Registration ID: <strong className="text-[#16120E]">{w.warrantyRegId || w.hardwareSerial}</strong>
+                        </div>
+                        <div className="font-mono text-[11px] text-[#5C4D3E]">
+                          Valid: {w.startDate.slice(0, 10)} to {w.expiryDate.slice(0, 10)} ({w.warrantyPeriodYears} {w.warrantyPeriodYears === 1 ? 'Year' : 'Years'})
                         </div>
                       </div>
                     ))}

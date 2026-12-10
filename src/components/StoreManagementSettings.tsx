@@ -127,6 +127,9 @@ export const StoreManagementSettings: React.FC<StoreManagementSettingsProps> = (
 
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [isTogglingGst, setIsTogglingGst] = useState(false);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [resetConfirmText, setResetConfirmText] = useState('');
+  const [isResettingTransactional, setIsResettingTransactional] = useState(false);
   const [lastDailyReportDate, setLastDailyReportDate] = useState<string | null>(null);
   const [dailyReportStatus, setDailyReportStatus] = useState<{
     status: DailyReportDispatchStatus;
@@ -138,6 +141,21 @@ export const StoreManagementSettings: React.FC<StoreManagementSettingsProps> = (
   } | null>(null);
   const [isSendingDailyReport, setIsSendingDailyReport] = useState(false);
   const [downloadingReportPeriod, setDownloadingReportPeriod] = useState<ConsolidatedReportPeriod | null>(null);
+  const [gstr1ExportMonth, setGstr1ExportMonth] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const [downloadingGstr1Format, setDownloadingGstr1Format] = useState<'xlsx' | 'csv' | null>(null);
+  const [downloadingBackupFormat, setDownloadingBackupFormat] = useState<'json' | 'sql' | null>(null);
+  const [lastBackupNote, setLastBackupNote] = useState<string | null>(null);
+  const [seoDiscoveryStatus, setSeoDiscoveryStatus] = useState<{
+    sitemapUrl: string;
+    robotsUrl: string;
+    urlCount: number;
+    categoryCount: number;
+    productCount: number;
+    generatedAt: string;
+  } | null>(null);
 
   // Leather Knowledge Base Presentations & Videos State
   const [kbEntries, setKbEntries] = useState<KnowledgeBaseEntry[]>([]);
@@ -194,6 +212,23 @@ export const StoreManagementSettings: React.FC<StoreManagementSettingsProps> = (
             prev || (data.mysqlStatus.user && data.mysqlStatus.user !== '(not configured)' ? data.mysqlStatus.user : '')
           );
         }
+        fetch('/api/store-management/seo-discovery-status', {
+          headers: { Authorization: tokenHeader }
+        })
+          .then((r) => r.json())
+          .then((seoData) => {
+            if (seoData?.success) {
+              setSeoDiscoveryStatus({
+                sitemapUrl: seoData.sitemapUrl,
+                robotsUrl: seoData.robotsUrl,
+                urlCount: seoData.urlCount,
+                categoryCount: seoData.categoryCount,
+                productCount: seoData.productCount,
+                generatedAt: seoData.generatedAt
+              });
+            }
+          })
+          .catch(() => {});
       } else {
         setFeedback({
           type: 'error',
@@ -362,6 +397,47 @@ export const StoreManagementSettings: React.FC<StoreManagementSettingsProps> = (
       setFeedback({ type: 'error', message: e.message || 'Failed to download consolidated Excel report.' });
     } finally {
       setDownloadingReportPeriod(null);
+    }
+  };
+
+  const handleDownloadGstr1Export = async (format: 'xlsx' | 'csv') => {
+    setDownloadingGstr1Format(format);
+    setFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/admin/reports/gstr1-export?month=${encodeURIComponent(gstr1ExportMonth)}&format=${format}`,
+        { headers: { Authorization: tokenHeader } }
+      );
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setFeedback({
+          type: 'error',
+          message: errData.error || `Failed to download GSTR-1 ${format.toUpperCase()} export.`
+        });
+        return;
+      }
+      const blob = await res.blob();
+      const disp = res.headers.get('content-disposition') || '';
+      const match = disp.match(/filename="?([^"]+)"?/i);
+      const filename =
+        match?.[1] ||
+        `Bharatvarsh_GSTR1_${gstr1ExportMonth === 'all' ? 'All_Periods' : gstr1ExportMonth}.${format}`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setFeedback({
+        type: 'success',
+        message: `Downloaded Monthly GSTR-1 & Credit Note export (${filename}).`
+      });
+    } catch (e: any) {
+      setFeedback({ type: 'error', message: e.message || 'Failed to download GSTR-1 export.' });
+    } finally {
+      setDownloadingGstr1Format(null);
     }
   };
 
@@ -675,6 +751,91 @@ export const StoreManagementSettings: React.FC<StoreManagementSettingsProps> = (
       }
     } catch (e: any) {
       setFeedback({ type: 'error', message: e.message });
+    }
+  };
+
+  const handleResetTransactionalData = async () => {
+    if (resetConfirmText.trim().toUpperCase() !== 'RESET') {
+      setFeedback({ type: 'error', message: 'Type RESET to confirm clearing sandbox orders and invoices.' });
+      return;
+    }
+    setIsResettingTransactional(true);
+    try {
+      const res = await fetch('/api/admin/reset-transactional-data', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: tokenHeader
+        },
+        body: JSON.stringify({ confirm: true })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setShowResetConfirm(false);
+        setResetConfirmText('');
+        setFeedback({
+          type: 'success',
+          message:
+            data.message ||
+            'Sandbox orders, GST invoices, credit notes, warranties, care kits, carts, and personalization vectors cleared.'
+        });
+        fetchConfig();
+      } else {
+        setFeedback({
+          type: 'error',
+          message: data.error || data.message || `Failed to reset transactional data (HTTP ${res.status}).`
+        });
+      }
+    } catch (e: any) {
+      setFeedback({ type: 'error', message: e?.message || 'Failed to reset transactional data.' });
+    } finally {
+      setIsResettingTransactional(false);
+    }
+  };
+
+  const handleDownloadBackup = async (format: 'json' | 'sql') => {
+    setDownloadingBackupFormat(format);
+    setLastBackupNote(null);
+    try {
+      const res = await fetch(`/api/admin/backup?format=${format}`, {
+        headers: { Authorization: tokenHeader }
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.error || `Failed to download ${format.toUpperCase()} backup (HTTP ${res.status}).`);
+      }
+      const disposition = res.headers.get('content-disposition') || '';
+      const filenameMatch = disposition.match(/filename="?([^";]+)"?/i);
+      const fallbackStamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const filename = filenameMatch?.[1] || `bvl-backup-${fallbackStamp}.${format}`;
+      const countsHeader = res.headers.get('x-backup-record-counts');
+
+      const blob = await res.blob();
+      const downloadUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = downloadUrl;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(downloadUrl);
+
+      let summaryText = `Downloaded ${filename}`;
+      if (countsHeader) {
+        try {
+          const c = JSON.parse(countsHeader);
+          summaryText = `Downloaded ${filename} (${c.products} products, ${c.orders} orders, ${c.gstInvoices} invoices).`;
+        } catch {
+          // keep default text
+        }
+      }
+      setLastBackupNote(summaryText);
+      setFeedback({ type: 'success', message: summaryText });
+      fetchConfig();
+    } catch (e: any) {
+      setFeedback({ type: 'error', message: e?.message || 'Backup export failed.' });
+    } finally {
+      setDownloadingBackupFormat(null);
     }
   };
 
@@ -1721,6 +1882,191 @@ export const StoreManagementSettings: React.FC<StoreManagementSettingsProps> = (
                 </button>
               </div>
             </div>
+
+            {/* 4B. Automated Database Backup Download (Master Super-Admin) */}
+            <div className="p-6 bg-white rounded-xl border border-[#221C16]/15 shadow-sm space-y-4">
+              <div>
+                <div className="flex items-center gap-2 text-[11px] font-mono uppercase tracking-wider text-[#8B4513] font-bold">
+                  <Database className="w-3.5 h-3.5" />
+                  <span>Master Super-Admin Reliability &amp; Recovery</span>
+                </div>
+                <h2 className="font-display text-lg font-bold text-[#16120E] mt-1">
+                  Automated Database Backup Snapshot
+                </h2>
+                <p className="text-xs text-[#5C4D3E] mt-1 leading-relaxed">
+                  Download a complete timestamped snapshot of your catalogue, colour variants, ERP inventory, customers, orders, GST invoices, credit notes, warranties, reviews, and promo rules before major catalogue imports or seasonal promotions. Password hashes and server secrets are automatically redacted.
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-[#FAF7F2] rounded-lg border border-[#221C16]/10">
+                <div className="text-xs text-[#5C4D3E]">
+                  {isMasterSuperAdmin ? (
+                    <span>
+                      Choose <span className="font-mono font-semibold text-[#16120E]">.json</span> for portable archival or{' '}
+                      <span className="font-mono font-semibold text-[#16120E]">.sql</span> for direct Hostinger phpMyAdmin / MySQL restore.
+                    </span>
+                  ) : (
+                    <span>Restricted to Founding Master Super-Admin accounts.</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={!isMasterSuperAdmin || downloadingBackupFormat !== null}
+                    onClick={() => handleDownloadBackup('json')}
+                    title={!isMasterSuperAdmin ? 'Master Super-Admin access required' : 'Download timestamped JSON backup'}
+                    className="px-3.5 py-2 rounded text-xs font-bold uppercase tracking-wider bg-[#221C16] text-[#FAF7F2] hover:bg-[#342B22] transition-colors shadow-sm flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#C5A059]" />
+                    <span>{downloadingBackupFormat === 'json' ? 'Exporting JSON...' : 'Download JSON'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!isMasterSuperAdmin || downloadingBackupFormat !== null}
+                    onClick={() => handleDownloadBackup('sql')}
+                    title={!isMasterSuperAdmin ? 'Master Super-Admin access required' : 'Download Hostinger MySQL-compatible .sql dump'}
+                    className="px-3.5 py-2 rounded text-xs font-bold uppercase tracking-wider bg-[#1B332A] text-[#FAF7F2] hover:bg-[#26473B] transition-colors shadow-sm flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#C5A059]" />
+                    <span>{downloadingBackupFormat === 'sql' ? 'Exporting SQL...' : 'Download MySQL (.sql)'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {lastBackupNote && (
+                <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span>{lastBackupNote}</span>
+                </div>
+              )}
+            </div>
+
+            {/* 4C. Dynamic SEO Discovery: Live sitemap.xml & robots.txt */}
+            <div className="p-6 bg-white rounded-xl border border-[#221C16]/15 shadow-sm space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 text-[11px] font-mono uppercase tracking-wider text-[#8B4513] font-bold">
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>Search Engine Discovery &amp; Indexing</span>
+                  </div>
+                  <h2 className="font-display text-lg font-bold text-[#16120E] mt-1">
+                    Live XML Sitemap &amp; Robots.txt
+                  </h2>
+                  <p className="text-xs text-[#5C4D3E] mt-1 leading-relaxed">
+                    Automatically reflects every category, product, and colour-variant image alongside server-side OpenGraph &amp; JSON-LD structured data so Google indexes new leather pieces immediately.
+                  </p>
+                </div>
+                {seoDiscoveryStatus && (
+                  <div className="shrink-0 px-3 py-2 rounded-lg bg-[#FAF7F2] border border-[#C5A059]/35 text-right font-mono">
+                    <div className="text-sm font-bold text-[#16120E]">
+                      {seoDiscoveryStatus.urlCount} URLs Live
+                    </div>
+                    <div className="text-[10px] text-[#5C4D3E]">
+                      {seoDiscoveryStatus.categoryCount} categories · {seoDiscoveryStatus.productCount} products
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <a
+                  href="/sitemap.xml"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-3.5 rounded-lg bg-[#FAF7F2] hover:bg-[#EFE7DA] border border-[#221C16]/15 transition-colors flex items-center justify-between gap-2"
+                >
+                  <div>
+                    <div className="font-semibold text-[#16120E]">Dynamic Sitemap XML</div>
+                    <div className="font-mono text-[11px] text-[#8B4513]">/sitemap.xml</div>
+                  </div>
+                  <span className="text-[11px] font-mono uppercase font-semibold text-[#221C16]">Open →</span>
+                </a>
+                <a
+                  href="/robots.txt"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-3.5 rounded-lg bg-[#FAF7F2] hover:bg-[#EFE7DA] border border-[#221C16]/15 transition-colors flex items-center justify-between gap-2"
+                >
+                  <div>
+                    <div className="font-semibold text-[#16120E]">Crawler Directives</div>
+                    <div className="font-mono text-[11px] text-[#8B4513]">/robots.txt</div>
+                  </div>
+                  <span className="text-[11px] font-mono uppercase font-semibold text-[#221C16]">Open →</span>
+                </a>
+              </div>
+            </div>
+
+            {/* 5. Master Super-Admin Sandbox Transactional Reset */}
+            <div className="p-6 bg-white rounded-xl border border-red-900/20 shadow-sm space-y-4">
+              <div>
+                <div className="flex items-center gap-2 text-[11px] font-mono uppercase tracking-wider text-red-800 font-bold">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>Master Super-Admin Maintenance</span>
+                </div>
+                <h2 className="font-display text-lg font-bold text-[#16120E] mt-1">
+                  Reset Sandbox Orders &amp; Invoices
+                </h2>
+                <p className="text-xs text-[#5C4D3E] mt-1 leading-relaxed">
+                  Permanently clears all test orders, GST invoices, credit notes, brass warranty registrations, heirloom care kit dispatches, abandoned carts, and hot-stamping vectors across memory, local snapshot, and Hostinger MySQL, resetting order and invoice counters back to <span className="font-mono font-semibold text-[#16120E]">0001</span>. Product catalogue, admin accounts, and operational settings remain untouched.
+                </p>
+              </div>
+
+              {!showResetConfirm ? (
+                <div className="flex items-center justify-between gap-3 p-4 bg-red-50/70 rounded-lg border border-red-200">
+                  <div className="text-xs text-red-950">
+                    {isMasterSuperAdmin
+                      ? 'Use before going live to start with zero sandbox transactions.'
+                      : 'Restricted to Founding Master Super-Admin accounts.'}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!isMasterSuperAdmin || isResettingTransactional}
+                    onClick={() => {
+                      setResetConfirmText('');
+                      setShowResetConfirm(true);
+                    }}
+                    className="px-4 py-2 rounded text-xs font-bold uppercase tracking-wider bg-red-800 text-white hover:bg-red-900 transition-colors shadow-sm shrink-0 flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Reset Sandbox Orders &amp; Invoices</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="p-4 bg-red-50 rounded-lg border border-red-300 space-y-3">
+                  <div className="text-xs font-semibold text-red-950">
+                    Confirm permanent transactional reset: type <span className="font-mono px-1.5 py-0.5 bg-white border border-red-300 rounded">RESET</span> below to clear all orders, GST invoices, credit notes, warranties, care kits, carts, and personalization vectors.
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={resetConfirmText}
+                      onChange={(e) => setResetConfirmText(e.target.value)}
+                      placeholder="Type RESET to confirm"
+                      className="flex-1 px-3 py-1.5 text-xs font-mono bg-white border border-red-300 rounded focus:outline-none focus:border-red-700"
+                    />
+                    <button
+                      type="button"
+                      disabled={isResettingTransactional || resetConfirmText.trim().toUpperCase() !== 'RESET'}
+                      onClick={handleResetTransactionalData}
+                      className="px-4 py-1.5 text-xs font-bold uppercase tracking-wider bg-red-800 text-white rounded hover:bg-red-900 disabled:opacity-50 shrink-0"
+                    >
+                      {isResettingTransactional ? 'Resetting...' : 'Confirm Permanent Reset'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isResettingTransactional}
+                      onClick={() => {
+                        setShowResetConfirm(false);
+                        setResetConfirmText('');
+                      }}
+                      className="px-3 py-1.5 text-xs font-semibold bg-white text-[#16120E] border border-[#221C16]/20 rounded hover:bg-[#FAF7F2] shrink-0"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Right Column: External Integrations Status + Append-Only Audit Log (6 Cols) */}
@@ -1866,6 +2212,57 @@ export const StoreManagementSettings: React.FC<StoreManagementSettingsProps> = (
                       {downloadingReportPeriod === 'last_month' ? 'Preparing...' : 'Last Month (.xlsx)'}
                     </span>
                   </button>
+                </div>
+
+                {/* Monthly GSTR-1 & Credit Note Filing Export (Excel / Tally CSV) */}
+                <div className="pt-3 border-t border-[#221C16]/10 space-y-2.5">
+                  <div>
+                    <div className="text-xs font-semibold text-[#16120E]">
+                      Monthly GSTR-1 &amp; Credit Note Export (GST Portal &amp; Tally Ready)
+                    </div>
+                    <p className="text-[11px] text-[#5C4D3E] mt-0.5">
+                      Exports B2B (Table 4A), B2C / B2CS State Summary (Table 7), Credit Notes CDNR/CDNUR (Table 9B), HSN Summary (Table 12), and a flat Tally Sales Register.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="month"
+                      value={gstr1ExportMonth === 'all' ? '' : gstr1ExportMonth}
+                      onChange={(e) => {
+                        if (e.target.value) setGstr1ExportMonth(e.target.value);
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-mono bg-[#FAF7F2] border border-[#221C16]/20 rounded"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setGstr1ExportMonth('all')}
+                      className={`px-2.5 py-1.5 text-[11px] font-semibold rounded border transition-colors ${
+                        gstr1ExportMonth === 'all'
+                          ? 'bg-[#221C16] text-[#FAF7F2] border-[#221C16]'
+                          : 'bg-[#FAF7F2] text-[#5C4D3E] border-[#221C16]/20 hover:bg-[#EBE4D5]'
+                      }`}
+                    >
+                      All Periods
+                    </button>
+                    <button
+                      type="button"
+                      disabled={downloadingGstr1Format !== null}
+                      onClick={() => handleDownloadGstr1Export('xlsx')}
+                      className="px-3 py-1.5 text-xs font-semibold bg-[#221C16] text-[#FAF7F2] rounded hover:bg-[#342B22] disabled:opacity-50 inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#C5A059] shrink-0" />
+                      <span>{downloadingGstr1Format === 'xlsx' ? 'Preparing...' : 'GSTR-1 Workbook (.xlsx)'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={downloadingGstr1Format !== null}
+                      onClick={() => handleDownloadGstr1Export('csv')}
+                      className="px-3 py-1.5 text-xs font-semibold bg-[#FAF7F2] text-[#16120E] border border-[#221C16]/20 rounded hover:bg-[#EBE4D5] disabled:opacity-50 inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#8B4513] shrink-0" />
+                      <span>{downloadingGstr1Format === 'csv' ? 'Preparing...' : 'Tally / GST Register (.csv)'}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>

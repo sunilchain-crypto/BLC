@@ -20,6 +20,7 @@ import {
   stopDailyOrderReportScheduler
 } from './src/server/dailyOrderReport.ts';
 import { injectSeoMetaIntoHtml } from './src/server/seoHtml.ts';
+import { buildSitemapXml, buildRobotsTxt } from './src/server/seoDiscovery.ts';
 import {
   resolvePersistentUploadsDir,
   ensurePersistentUploadDirs
@@ -93,6 +94,36 @@ async function startServer() {
       primaryHub: 'Pune, Maharashtra',
       timestamp: new Date().toISOString()
     });
+  });
+
+  // Dynamic Search Engine Discovery: Live sitemap.xml & robots.txt
+  const resolveRequestOrigin = (req: express.Request): string => {
+    const forwardedProto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim();
+    const host = req.get('host');
+    return process.env.APP_URL || (host ? `${forwardedProto || req.protocol}://${host}` : 'https://bharatvarshcrafts.com');
+  };
+
+  app.get('/robots.txt', (req, res) => {
+    const robotsText = buildRobotsTxt(resolveRequestOrigin(req));
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    res.status(200).send(robotsText);
+  });
+
+  app.get('/sitemap.xml', async (req, res) => {
+    await mysqlInitPromise;
+    const { xml } = buildSitemapXml({
+      origin: resolveRequestOrigin(req),
+      catalog: db.getCatalog()
+    });
+    const etag = `W/"${crypto.createHash('sha1').update(xml).digest('hex').slice(0, 20)}"`;
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    res.setHeader('ETag', etag);
+    if (req.headers['if-none-match'] === etag) {
+      return res.status(304).end();
+    }
+    return res.status(200).send(xml);
   });
 
   // Ensure API requests wait for MySQL hydration before reading/mutating state
