@@ -7220,19 +7220,32 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
   }
 
   // ==========================================
-  // TEST 51: mysql2 >= 3.25.0 Security Patch & NO_BACKSLASH_ESCAPES Guard
+  // TEST 51: mysql2 >= 3.26.5 & nodemailer >= 10.6.5 Security Patches & NO_BACKSLASH_ESCAPES Guard
   // ==========================================
   try {
+    const semverAtLeast = (ver: string, minMaj: number, minMin: number, minPatch: number): boolean => {
+      const [maj, min, patch] = String(ver || '0.0.0')
+        .split('.')
+        .map((n: string) => parseInt(n, 10) || 0);
+      if (maj !== minMaj) return maj > minMaj;
+      if (min !== minMin) return min > minMin;
+      return patch >= minPatch;
+    };
+
     const pkgRaw = fs.readFileSync(path.resolve(process.cwd(), 'node_modules/mysql2/package.json'), 'utf-8');
     const pkgVersion = String(JSON.parse(pkgRaw).version || '0.0.0');
-    const [maj, min] = pkgVersion.split('.').map((n: string) => parseInt(n, 10) || 0);
-    const versionPatched = maj > 3 || (maj === 3 && min >= 25);
+    const versionPatched = semverAtLeast(pkgVersion, 3, 26, 5);
+
+    const nmPkgRaw = fs.readFileSync(path.resolve(process.cwd(), 'node_modules/nodemailer/package.json'), 'utf-8');
+    const nmPkgVersion = String(JSON.parse(nmPkgRaw).version || '0.0.0');
+    const nmVersionPatched = semverAtLeast(nmPkgVersion, 10, 6, 5);
 
     const lockRaw = fs.readFileSync(path.resolve(process.cwd(), 'package-lock.json'), 'utf-8');
     const lockJson = JSON.parse(lockRaw);
     const lockVersion = String(lockJson?.packages?.['node_modules/mysql2']?.version || '0.0.0');
-    const [lMaj, lMin] = lockVersion.split('.').map((n: string) => parseInt(n, 10) || 0);
-    const lockPatched = lMaj > 3 || (lMaj === 3 && lMin >= 25);
+    const lockPatched = semverAtLeast(lockVersion, 3, 26, 5);
+    const nmLockVersion = String(lockJson?.packages?.['node_modules/nodemailer']?.version || '0.0.0');
+    const nmLockPatched = semverAtLeast(nmLockVersion, 10, 6, 5);
 
     const { createRequire } = await import('module');
     const req = createRequire(import.meta.url);
@@ -7247,22 +7260,22 @@ export async function runCriticalPathTests(): Promise<{ passed: boolean; results
 
     const escapingOk = formatted === "SELECT * FROM bvl_customers WHERE email = 'admin'' OR ''1''=''1'";
 
-    if (versionPatched && lockPatched && escapingOk) {
+    if (versionPatched && lockPatched && nmVersionPatched && nmLockPatched && escapingOk) {
       results.push({
-        test: 'mysql2 >= 3.25.0 Security Patch & NO_BACKSLASH_ESCAPES Guard',
+        test: 'mysql2 >= 3.26.5 & nodemailer >= 10.6.5 Security Patches & NO_BACKSLASH_ESCAPES Guard',
         status: 'PASS',
-        message: `Verified mysql2@${pkgVersion} (lockfile ${lockVersion}) doubles quotes cleanly under SERVER_STATUS_NO_BACKSLASH_ESCAPES.`
+        message: `Verified mysql2@${pkgVersion} (lockfile ${lockVersion}) and nodemailer@${nmPkgVersion} (lockfile ${nmLockVersion}) are patched and mysql2 doubles quotes cleanly under SERVER_STATUS_NO_BACKSLASH_ESCAPES.`
       });
     } else {
       results.push({
-        test: 'mysql2 >= 3.25.0 Security Patch & NO_BACKSLASH_ESCAPES Guard',
+        test: 'mysql2 >= 3.26.5 & nodemailer >= 10.6.5 Security Patches & NO_BACKSLASH_ESCAPES Guard',
         status: 'FAIL',
-        message: `versionPatched=${versionPatched} (${pkgVersion}), lockPatched=${lockPatched} (${lockVersion}), escapingOk=${escapingOk} (${formatted})`
+        message: `mysql2=${pkgVersion}/${lockVersion} (${versionPatched}/${lockPatched}), nodemailer=${nmPkgVersion}/${nmLockVersion} (${nmVersionPatched}/${nmLockPatched}), escapingOk=${escapingOk}`
       });
     }
   } catch (e: any) {
     results.push({
-      test: 'mysql2 >= 3.25.0 Security Patch & NO_BACKSLASH_ESCAPES Guard',
+      test: 'mysql2 >= 3.26.5 & nodemailer >= 10.6.5 Security Patches & NO_BACKSLASH_ESCAPES Guard',
       status: 'FAIL',
       message: e.message
     });

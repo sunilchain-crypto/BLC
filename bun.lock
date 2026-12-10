@@ -17,8 +17,8 @@
         "esbuild": "^0.28.1",
         "express": "^4.21.2",
         "lucide-react": "^0.546.0",
-        "mysql2": "^3.26.0",
-        "nodemailer": "^10.6.0",
+        "mysql2": "^3.26.5",
+        "nodemailer": "^10.6.5",
         "react": "^19.0.1",
         "react-dom": "^19.0.1",
         "vite": "^8.3.0",
@@ -302,13 +302,13 @@
 
     "ms": ["ms@2.0.0", "", {}, ""],
 
-    "mysql2": ["mysql2@3.26.0", "", { "dependencies": { "aws-ssl-profiles": "^1.1.2", "generate-function": "^2.3.1", "iconv-lite": "^0.7.3", "long": "^5.3.2", "lru.min": "^1.1.5", "sql-escaper": "^1.10.0" }, "peerDependencies": { "@types/node": ">= 8" } }, "sha512-zM3GPCWL1gHvOr+9IWoYxKLTWGQlY1n+m1lTRClgXp6IN+xcSpoZC+XMJbH3i+0ZRZPxCIxbPjn2uuVpGO90Hg=="],
+    "mysql2": ["mysql2@3.26.5", "", { "dependencies": { "aws-ssl-profiles": "^1.1.2", "generate-function": "^2.3.1", "iconv-lite": "^0.7.3", "long": "^5.3.2", "lru.min": "^1.1.5", "sql-escaper": "^1.10.0" }, "peerDependencies": { "@types/node": ">= 8" } }, "sha512-IKLjRNgGn/w5IEU8yZvGLcotKfHjoRaLzPd8z24c57g6fLbP7EacedIX8j5Yf8EOKh7I4+gEkJ3r4yaFQASagA=="],
 
     "nanoid": ["nanoid@3.3.20", "", { "bin": "bin/nanoid.cjs" }, ""],
 
     "negotiator": ["negotiator@0.6.4", "", {}, "sha512-myRT3DiWPHqho5PrJaIRyaMv2kgYf0mUVgBNOYMuCH5Ki1yEiQaf/ZJuQ62nvpc44wL5WDbTX7yGJi1Neevw8w=="],
 
-    "nodemailer": ["nodemailer@10.6.0", "", {}, ""],
+    "nodemailer": ["nodemailer@10.6.6", "", {}, "sha512-ExGtgSByaI7csV6iLLlyFGMRo8c9xvVR+p8zvnguI4/ndjIHpAiSlA3mK7G6GGzl6IkCUvdt2ibUnf4SBDOHoA=="],
 
     "object-inspect": ["object-inspect@1.13.4", "", {}, ""],
 

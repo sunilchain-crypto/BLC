@@ -270,7 +270,7 @@
       "isActive": true,
       "deletedAt": null,
       "createdAt": "2026-12-08T04:46:30.794Z",
-      "updatedAt": "2026-12-10T05:18:15.949Z",
+      "updatedAt": "2026-12-10T06:29:38.966Z",
       "totalOrders": 0,
       "lifetimeValue": 0,
       "averageOrderValue": 0,
@@ -307,7 +307,7 @@
           "isDefault": true,
           "addressType": "SHIPPING",
           "createdAt": "2026-12-08T04:46:30.794Z",
-          "updatedAt": "2026-12-10T05:18:15.949Z"
+          "updatedAt": "2026-12-10T06:29:38.966Z"
         }
       ]
     }
@@ -348,7 +348,7 @@
       "isDefault": true,
       "addressType": "SHIPPING",
       "createdAt": "2026-11-18T17:24:39.254Z",
-      "updatedAt": "2026-12-10T05:18:04.456Z"
+      "updatedAt": "2026-12-10T06:29:28.041Z"
     },
     {
       "id": "addr_1795022679265_itqx",
@@ -363,7 +363,7 @@
       "isDefault": true,
       "addressType": "SHIPPING",
       "createdAt": "2026-11-18T17:24:39.265Z",
-      "updatedAt": "2026-12-10T05:18:04.489Z"
+      "updatedAt": "2026-12-10T06:29:28.074Z"
     },
     {
       "id": "addr_1796705190794_ymvg",
@@ -378,7 +378,7 @@
       "isDefault": true,
       "addressType": "SHIPPING",
       "createdAt": "2026-12-08T04:46:30.794Z",
-      "updatedAt": "2026-12-10T05:18:15.949Z"
+      "updatedAt": "2026-12-10T06:29:38.966Z"
     },
     {
       "id": "addr_1796875758945_jwky",
@@ -811,7 +811,7 @@
       "materialName": "Organic Beeswax & Jojoba Conditioning Balm (50g jar)",
       "quantityPerUnit": 1,
       "unit": "GRAMS",
-      "inventoryOnHand": 134,
+      "inventoryOnHand": 132,
       "vendorName": "Himalayan Organic Apiaries",
       "safetyStock": 100
     }
@@ -819,6 +819,224 @@
   "gstInvoices": [],
   "gstCreditNotes": [],
   "auditLogs": [
+    {
+      "id": "audit_1796884172428_u5isi",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "UPDATE_CATALOG",
+      "category": "STORE_MANAGEMENT",
+      "details": "Updated categories and product catalog",
+      "timestamp": "2026-12-10T06:29:32.428Z"
+    },
+    {
+      "id": "audit_1796884171691_1m4is",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "REMOVE_ABANDONED_CART",
+      "category": "STORE_MANAGEMENT",
+      "details": "Removed abandoned checkout card cart_unrecoverable_test_1796884171662 (no email, invalid-phone, ₹4500) from recovery board",
+      "timestamp": "2026-12-10T06:29:31.691Z"
+    },
+    {
+      "id": "audit_1796884171677_mivhh",
+      "actorEmail": "vikram.singhania@heritagecrafts.in",
+      "action": "UNAUTHORIZED_ADMIN_ATTEMPT",
+      "category": "AUTH_PERMISSION",
+      "details": "Blocked vikram.singhania@heritagecrafts.in (role: PATRON) from DELETE /api/crm/abandoned-carts/cart_unrecoverable_test_1796884171662",
+      "timestamp": "2026-12-10T06:29:31.677Z",
+      "ipAddress": "::ffff:127.0.0.1"
+    },
+    {
+      "id": "audit_1796884171654_ma1ns",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "ADJUST_INVENTORY",
+      "category": "INVENTORY_ADJUSTMENT",
+      "details": "Adjusted The Rajputana Bridle Belt (BVL-MEN-BLT-01) at punePrimaryHub: 21 -> 24 (Total: 72) | Safety Stock: 99 -> 7",
+      "timestamp": "2026-12-10T06:29:31.654Z"
+    },
+    {
+      "id": "audit_1796884171639_7mdup",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "UPDATE_SAFETY_STOCK",
+      "category": "INVENTORY_ADJUSTMENT",
+      "details": "Updated safety stock threshold for The Rajputana Bridle Belt (BVL-MEN-BLT-01): 7 -> 99 pcs",
+      "timestamp": "2026-12-10T06:29:31.639Z"
+    },
+    {
+      "id": "audit_1796884171624_onw8r",
+      "actorEmail": "vikram.singhania@heritagecrafts.in",
+      "action": "UNAUTHORIZED_ADMIN_ATTEMPT",
+      "category": "AUTH_PERMISSION",
+      "details": "Blocked vikram.singhania@heritagecrafts.in (role: PATRON) from PATCH /api/erp/inventory/BVL-MEN-BLT-01/safety-stock",
+      "timestamp": "2026-12-10T06:29:31.624Z",
+      "ipAddress": "::ffff:127.0.0.1"
+    },
+    {
+      "id": "audit_1796884171609_o0784",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "DELETE_KNOWLEDGE_BASE",
+      "category": "STORE_MANAGEMENT",
+      "details": "Removed Knowledge Base presentation \"Saddle Stitching Atelier Film\" (kb_1796884171563_9h81)",
+      "timestamp": "2026-12-10T06:29:31.609Z"
+    },
+    {
+      "id": "audit_1796884171594_j5www",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "UPDATE_KNOWLEDGE_BASE",
+      "category": "STORE_MANAGEMENT",
+      "details": "Updated Knowledge Base presentation \"Full-Grain Vegetable-Tanned Leather & Hide Anatomy\" (DECK)",
+      "timestamp": "2026-12-10T06:29:31.594Z"
+    },
+    {
+      "id": "audit_1796884171579_mx1a6",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "UPDATE_KNOWLEDGE_BASE",
+      "category": "STORE_MANAGEMENT",
+      "details": "Updated Knowledge Base presentation \"Full-Grain Vegetable-Tanned Leather & Hide Anatomy\" (DECK)",
+      "timestamp": "2026-12-10T06:29:31.579Z"
+    },
+    {
+      "id": "audit_1796884171563_2tc2h",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "UPLOAD_KNOWLEDGE_BASE",
+      "category": "STORE_MANAGEMENT",
+      "details": "Published Knowledge Base presentation \"Saddle Stitching Atelier Film\" (VIDEO)",
+      "timestamp": "2026-12-10T06:29:31.563Z"
+    },
+    {
+      "id": "audit_1796884171262_qahvb",
+      "actorEmail": "anonymous",
+      "action": "RECAPTCHA_BLOCKED",
+      "category": "AUTH_PERMISSION",
+      "details": "Blocked CHECKOUT: action mismatch (got LOGIN)",
+      "timestamp": "2026-12-10T06:29:31.262Z"
+    },
+    {
+      "id": "audit_1796884171257_7tjls",
+      "actorEmail": "anonymous",
+      "action": "RECAPTCHA_BLOCKED",
+      "category": "AUTH_PERMISSION",
+      "details": "Blocked CHECKOUT: missing reCAPTCHA Enterprise token",
+      "timestamp": "2026-12-10T06:29:31.257Z"
+    },
+    {
+      "id": "audit_1796884168282_zfqx8",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "ADJUST_INVENTORY",
+      "category": "INVENTORY_ADJUSTMENT",
+      "details": "Adjusted The Padmavati Cinch Belt (BVL-WOM-BLT-01) at mumbaiWarehouse: 0 -> 22 (Total: 41)",
+      "timestamp": "2026-12-10T06:29:28.282Z"
+    },
+    {
+      "id": "audit_1796884168275_j7g2i",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "ADJUST_INVENTORY",
+      "category": "INVENTORY_ADJUSTMENT",
+      "details": "Adjusted The Padmavati Cinch Belt (BVL-WOM-BLT-01) at punePrimaryHub: 0 -> 19 (Total: 19)",
+      "timestamp": "2026-12-10T06:29:28.275Z"
+    },
+    {
+      "id": "audit_1796884168268_av6gl",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "ADJUST_INVENTORY",
+      "category": "INVENTORY_ADJUSTMENT",
+      "details": "Adjusted The Padmavati Cinch Belt (BVL-WOM-BLT-01) at mumbaiWarehouse: 22 -> 0 (Total: 0 - PRODUCT DEACTIVATED / OUT OF STOCK)",
+      "timestamp": "2026-12-10T06:29:28.268Z"
+    },
+    {
+      "id": "audit_1796884168261_u2cmu",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "ADJUST_INVENTORY",
+      "category": "INVENTORY_ADJUSTMENT",
+      "details": "Adjusted The Padmavati Cinch Belt (BVL-WOM-BLT-01) at punePrimaryHub: 19 -> 0 (Total: 22)",
+      "timestamp": "2026-12-10T06:29:28.261Z"
+    },
+    {
+      "id": "audit_1796884168247_drkt3",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "REMOVE_PERMITTED_MANAGER",
+      "category": "AUTH_PERMISSION",
+      "details": "Removed User ID \"artisan.manager@bharatvarshcrafts.com\" from authorized Admin access list",
+      "timestamp": "2026-12-10T06:29:28.247Z"
+    },
+    {
+      "id": "audit_1796884168234_3vwm1",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "ADD_PERMITTED_MANAGER",
+      "category": "AUTH_PERMISSION",
+      "details": "Added/updated staff User ID \"artisan.manager@bharatvarshcrafts.com\" with role STORE_MANAGER",
+      "timestamp": "2026-12-10T06:29:28.234Z"
+    },
+    {
+      "id": "audit_1796884168195_07tel",
+      "actorEmail": "marketing_agent",
+      "action": "TRIGGER_CART_RECOVERY",
+      "category": "STORE_MANAGEMENT",
+      "details": "Sent EMAIL cart recovery with 10% bespoke incentive to idle.shopper@test.com (Attempt #1)",
+      "timestamp": "2026-12-10T06:29:28.195Z"
+    },
+    {
+      "id": "audit_1796884168173_q4kg2",
+      "actorEmail": "system",
+      "action": "CHECKOUT_ABANDONED",
+      "category": "WEBHOOK_EVENT",
+      "details": "Abandoned checkout detected for idle.shopper@test.com (₹3800)",
+      "timestamp": "2026-12-10T06:29:28.174Z"
+    },
+    {
+      "id": "audit_1796884168153_r4lr3",
+      "actorEmail": "integrations",
+      "action": "ORDER_NOTIFICATION_DISPATCHED",
+      "category": "STORE_MANAGEMENT",
+      "details": "ERP Order BVL-2026-0002 notifications -> PatronEmail:SANDBOX_FALLBACK, SupportInvoice:SANDBOX_FALLBACK, WhatsApp:SANDBOX_FALLBACK",
+      "timestamp": "2026-12-10T06:29:28.153Z"
+    },
+    {
+      "id": "audit_1796884168145_mnzjg",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "ADJUST_INVENTORY",
+      "category": "INVENTORY_ADJUSTMENT",
+      "details": "Adjusted The Viceroy Diplomat Briefcase (BVL-TRV-BRF-01) at punePrimaryHub: 1 -> 2 (Total: 8)",
+      "timestamp": "2026-12-10T06:29:28.145Z"
+    },
+    {
+      "id": "audit_1796884168085_q163i",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "ERP_SALES_ORDER_PUSH",
+      "category": "STORE_MANAGEMENT",
+      "details": "CRM quote converted into ERP Sales Order BVL-2026-0002 (Deal: WHOLESALE_BULK, Amount: ₹34102)",
+      "timestamp": "2026-12-10T06:29:28.085Z"
+    },
+    {
+      "id": "audit_1796884168074_jbpmh",
+      "actorEmail": "system",
+      "action": "ORDER_CREATED",
+      "category": "STORE_MANAGEMENT",
+      "details": "Sales order BVL-2026-0002 placed for ₹34102",
+      "timestamp": "2026-12-10T06:29:28.074Z"
+    },
+    {
+      "id": "audit_1796884168061_olatm",
+      "actorEmail": "sunilchain@gmail.com",
+      "action": "ADJUST_INVENTORY",
+      "category": "INVENTORY_ADJUSTMENT",
+      "details": "Adjusted The Rajputana Bridle Belt (BVL-MEN-BLT-01) at punePrimaryHub: 20 -> 21 (Total: 69)",
+      "timestamp": "2026-12-10T06:29:28.061Z"
+    },
+    {
+      "id": "audit_1796884168054_fok8j",
+      "actorEmail": "webhook_gateway",
+      "action": "WEBHOOK_ORDER_PLACED",
+      "category": "WEBHOOK_EVENT",
+      "details": "Order BVL-2026-0001 ingested and pushed to ERP",
+      "timestamp": "2026-12-10T06:29:28.054Z"
+    },
+    {
+      "id": "audit_1796884168041_2ej8p",
+      "actorEmail": "system",
+      "action": "ORDER_CREATED",
+      "category": "STORE_MANAGEMENT",
+      "details": "Sales order BVL-2026-0001 placed for ₹11800",
+      "timestamp": "2026-12-10T06:29:28.041Z"
+    },
     {
       "id": "audit_1796879889361_8qg66",
       "actorEmail": "sunilchain@gmail.com",
@@ -19132,7 +19350,7 @@
     ],
     "abandonmentThresholdMinutes": 15,
     "primaryHubCity": "Pune",
-    "updatedAt": "2026-12-10T05:18:04.639Z",
+    "updatedAt": "2026-12-10T06:29:28.247Z",
     "lastUpdatedBy": "sunilchain@gmail.com",
     "supplierGstin": "27AABCB1234F1Z8",
     "gstRatePercent": 18,
@@ -19254,7 +19472,8 @@
     "evt_test_1796878549303",
     "evt_test_1796879750628",
     "evt_test_1796879799829",
-    "evt_test_1796879884447"
+    "evt_test_1796879884447",
+    "evt_test_1796884168032"
   ],
   "patronCredentials": {},
   "knowledgeBase": [
@@ -19265,7 +19484,7 @@
       "category": "LEATHER_GUIDE",
       "fileType": "DECK",
       "uploadedBy": "sunilchain@gmail.com",
-      "uploadedAt": "2026-12-10T05:18:08.497Z",
+      "uploadedAt": "2026-12-10T06:29:31.594Z",
       "slides": [
         {
           "title": "01 · Full-Grain vs Top-Grain vs Split Leather",
